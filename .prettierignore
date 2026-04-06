@@ -1,0 +1,16 @@
+node_modules
+.next
+out
+build
+dist
+*.min.js
+*.min.css
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+.tsconfig.tsbuildinfo
+public/service-worker.js
+
+
+
+
