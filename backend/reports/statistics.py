@@ -7,10 +7,12 @@ from typing import Any, Dict, List
 
 def build_performance_statistics(midi_data: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Compute statistics for non-meta tracks.
+    Compute statistics for non-meta tracks. A single-track file (un-normalized Format 0)
+    has no separate meta track, so its only track is the performance.
     """
 
-    performance_tracks = [track for idx, track in enumerate(midi_data.get("tracks", [])) if idx != 0]
+    tracks = midi_data.get("tracks", [])
+    performance_tracks = tracks[1:] if len(tracks) > 1 else list(tracks)
     total_tracks = len(performance_tracks)
     total_events = sum(len(track.get("events", [])) for track in performance_tracks)
 

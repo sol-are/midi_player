@@ -2,13 +2,17 @@
 Parser service responsible for converting MIDI binaries into structured JSON.
 """
 
-from datetime import datetime
+from datetime import datetime, timezone
 from io import BytesIO
 from typing import Any, Dict
 
 import mido
 
 from backend.domain.text import decode_text_with_fallback
+
+CHANNEL_EVENT_TYPES = frozenset(
+    {"note_on", "note_off", "control_change", "program_change", "pitchwheel", "aftertouch", "polytouch"}
+)
 
 
 class MIDIParser:
@@ -44,7 +48,7 @@ class MIDIParser:
         return {
             "filename": filename,
             "file_size": len(content),
-            "parsed_at": datetime.utcnow().isoformat() + "Z",
+            "parsed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "is_normalized": False,
             "format_version": "SMF 1.0",
         }
@@ -67,27 +71,36 @@ class MIDIParser:
                 "type": msg.type,
             }
 
-            if msg.type in ["note_on", "note_off"]:
-                event.update({"channel": msg.channel, "note": msg.note, "velocity": msg.velocity})
+            if msg.type in CHANNEL_EVENT_TYPES:
+                event["channel"] = msg.channel
                 channel_mask |= 1 << msg.channel
 
+            if msg.type in ["note_on", "note_off"]:
+                event.update({"note": msg.note, "velocity": msg.velocity})
+
             elif msg.type == "control_change":
-                event.update({"channel": msg.channel, "controller": msg.control, "value": msg.value})
-                channel_mask |= 1 << msg.channel
+                event.update({"controller": msg.control, "value": msg.value})
                 if msg.control == 0:
                     bank_msb = msg.value
                 elif msg.control == 32:
                     bank_lsb = msg.value
 
             elif msg.type == "program_change":
-                event.update({"channel": msg.channel, "program": msg.program})
-                channel_mask |= 1 << msg.channel
+                event["program"] = msg.program
                 if program_number is None:
                     program_number = msg.program
 
             elif msg.type == "pitchwheel":
-                event.update({"channel": msg.channel, "value": msg.pitch})
-                channel_mask |= 1 << msg.channel
+                event["value"] = msg.pitch
+
+            elif msg.type == "aftertouch":
+                event["value"] = msg.value
+
+            elif msg.type == "polytouch":
+                event.update({"note": msg.note, "value": msg.value})
+
+            elif msg.type == "sysex":
+                event["data"] = {"bytes": list(msg.data)}
 
             elif msg.is_meta:
                 event["meta_type"] = msg.type
@@ -112,7 +125,7 @@ class MIDIParser:
         }
 
     def _parse_meta_message(self, msg: mido.MetaMessage) -> Dict[str, Any]:
-        if msg.type == "track_name" or msg.type == "instrument_name":
+        if msg.type in ("track_name", "instrument_name", "device_name"):
             return {"name": decode_text_with_fallback(msg.name)}
         if msg.type == "set_tempo":
             bpm = mido.tempo2bpm(msg.tempo)
@@ -125,9 +138,29 @@ class MIDIParser:
                 "notated_32nd_notes_per_beat": msg.notated_32nd_notes_per_beat,
             }
         if msg.type == "key_signature":
-            return {"key": msg.key, "mode": "minor" if msg.key.endswith("m") else "major"}
+            # mido spells minor keys with a trailing "m" ("Am"); the wire format keeps
+            # the tonic and the mode apart.
+            is_minor = msg.key.endswith("m")
+            return {"key": msg.key[:-1] if is_minor else msg.key, "mode": "minor" if is_minor else "major"}
         if msg.type == "end_of_track":
             return {}
+        if msg.type == "sequence_number":
+            return {"number": msg.number}
+        if msg.type == "midi_port":
+            return {"port": msg.port}
+        if msg.type == "channel_prefix":
+            return {"channel": msg.channel}
+        if msg.type == "smpte_offset":
+            return {
+                "frame_rate": msg.frame_rate,
+                "hours": msg.hours,
+                "minutes": msg.minutes,
+                "seconds": msg.seconds,
+                "frames": msg.frames,
+                "sub_frames": msg.sub_frames,
+            }
+        if msg.type == "sequencer_specific":
+            return {"bytes": list(msg.data)}
         if hasattr(msg, "text"):
             return {"text": decode_text_with_fallback(msg.text)}
         return {}
@@ -142,5 +175,3 @@ def parse_midi_file(content: bytes, filename: str = "unknown.mid") -> Dict[str, 
     """
 
     return parser_service.parse(content, filename)
-
-

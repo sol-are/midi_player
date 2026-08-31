@@ -4,6 +4,7 @@ Validation service for MIDI data.
 
 from typing import Any, Dict, List
 
+from backend.domain.utils import has_end_of_track, is_any_meta_event, is_meta_event
 from backend.reports.statistics import build_performance_statistics, calculate_compliance_score
 from backend.services.reporting import ReportBuilder
 
@@ -46,9 +47,7 @@ def _validate_track_zero(midi_data: Dict[str, Any], builder: ReportBuilder) -> N
         return
 
     track0 = midi_data["tracks"][0]
-    non_meta_events = [
-        e for e in track0.get("events", []) if not e.get("meta_type") and e["type"] not in ["end_of_track"]
-    ]
+    non_meta_events = [e for e in track0.get("events", []) if not is_any_meta_event(e)]
 
     if non_meta_events:
         builder.add_warning(
@@ -63,7 +62,7 @@ def _validate_track_zero(midi_data: Dict[str, Any], builder: ReportBuilder) -> N
 
 def _validate_end_of_track(midi_data: Dict[str, Any], builder: ReportBuilder) -> None:
     for track_idx, track in enumerate(midi_data.get("tracks", [])):
-        if not any(e["type"] == "end_of_track" for e in track.get("events", [])):
+        if not has_end_of_track(track):
             builder.add_warning(
                 {
                     "severity": "high",
@@ -92,9 +91,12 @@ def _validate_initial_meta(midi_data: Dict[str, Any], builder: ReportBuilder) ->
     if not midi_data.get("tracks"):
         return
 
+    # Same predicate as InitialMetaEventsRule, so /validate never recommends an event
+    # that /normalize considers already present.
     track0 = midi_data["tracks"][0]
-    has_tempo_at_0 = any(e.get("meta_type") == "set_tempo" and e["tick"] == 0 for e in track0.get("events", []))
-    has_ts_at_0 = any(e.get("meta_type") == "time_signature" and e["tick"] == 0 for e in track0.get("events", []))
+    events = track0.get("events", [])
+    has_tempo_at_0 = any(is_meta_event(e, "set_tempo") and e["tick"] == 0 for e in events)
+    has_ts_at_0 = any(is_meta_event(e, "time_signature") and e["tick"] == 0 for e in events)
 
     if not has_tempo_at_0:
         builder.add_recommendation(
@@ -135,5 +137,3 @@ def _check_note_pairs(events: List[Dict[str, Any]]) -> Dict[str, int]:
     unpaired += sum(active_notes.values())
 
     return {"paired": paired, "unpaired": unpaired}
-
-

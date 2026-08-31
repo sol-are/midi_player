@@ -5,6 +5,7 @@ MIDI-related API routes.
 import base64
 import importlib.metadata
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, File, Request, UploadFile
 from fastapi.responses import Response
@@ -16,14 +17,14 @@ from backend.models import (
     NormalizationResponse,
     ValidationResponse,
 )
+from backend.services.exporter import export_to_smf
+from backend.services.jobs import enqueue_job, get_job, list_jobs
 from backend.services.normalizer import normalize_midi
 from backend.services.parser import parse_midi_file
 from backend.services.validator import validate_midi
-from backend.services.exporter import export_to_smf
 
 from ..config import get_settings
 from ..exceptions import APIError
-from backend.services.jobs import enqueue_job, get_job, list_jobs
 
 router = APIRouter(tags=["midi"])
 logger = logging.getLogger("midi_player.routes")
@@ -56,8 +57,13 @@ async def health_check() -> HealthResponse:
     )
 
 
+# The parse/normalize/export/validate handlers are plain `def` on purpose: the work is
+# CPU-bound, and FastAPI runs sync handlers in its threadpool instead of blocking the
+# event loop (which would stall job polling and /healthz for the whole duration).
+
+
 @router.post("/parse", response_model=MIDIFileResponse)
-async def parse_midi(request: Request, file: UploadFile = File(...)) -> MIDIFileResponse:
+def parse_midi(request: Request, file: UploadFile = File(...)) -> MIDIFileResponse:
     """
     Parse a MIDI file and return structured JSON.
     """
@@ -66,7 +72,7 @@ async def parse_midi(request: Request, file: UploadFile = File(...)) -> MIDIFile
         raise APIError(400, "Invalid file type. Only .mid or .midi files are accepted.", code="invalid_file")
 
     try:
-        content = await file.read()
+        content = file.file.read()
         midi_data = parse_midi_file(content, filename=file.filename)
         return midi_data
     except APIError:
@@ -77,7 +83,7 @@ async def parse_midi(request: Request, file: UploadFile = File(...)) -> MIDIFile
 
 
 @router.post("/normalize", response_model=NormalizationResponse)
-async def normalize_midi_endpoint(request: Request, payload: NormalizationRequest) -> NormalizationResponse:
+def normalize_midi_endpoint(request: Request, payload: NormalizationRequest) -> NormalizationResponse:
     """
     Normalize structured MIDI data.
     """
@@ -91,7 +97,7 @@ async def normalize_midi_endpoint(request: Request, payload: NormalizationReques
 
 
 @router.post("/export")
-async def export_midi(request: Request, payload: NormalizationRequest) -> Response:
+def export_midi(request: Request, payload: NormalizationRequest) -> Response:
     """
     Export normalized MIDI data to SMF binary.
     """
@@ -104,9 +110,7 @@ async def export_midi(request: Request, payload: NormalizationRequest) -> Respon
         return Response(
             content=binary_data,
             media_type="audio/midi",
-            headers={
-                "Content-Disposition": f'attachment; filename="{output_filename}"',
-            },
+            headers={"Content-Disposition": _content_disposition(output_filename)},
         )
     except Exception as exc:
         _log_exception("Failed to export MIDI", exc, request)
@@ -114,7 +118,7 @@ async def export_midi(request: Request, payload: NormalizationRequest) -> Respon
 
 
 @router.post("/validate", response_model=ValidationResponse)
-async def validate_endpoint(request: Request, payload: NormalizationRequest) -> ValidationResponse:
+def validate_endpoint(request: Request, payload: NormalizationRequest) -> ValidationResponse:
     """
     Validate MIDI data and return a report.
     """
@@ -189,3 +193,12 @@ def _build_export_filename(midi_data: dict) -> str:
         base_name, ext = original_name, "mid"
     return f"{base_name}_normalized.{ext}"
 
+
+def _content_disposition(filename: str) -> str:
+    """
+    RFC 6266 Content-Disposition. HTTP header values are latin-1, so a non-ASCII name
+    (e.g. Japanese) goes in the RFC 5987 `filename*` parameter with an ASCII fallback.
+    """
+
+    ascii_fallback = "".join(ch if ch.isascii() and ch.isprintable() and ch not in '"\\' else "_" for ch in filename)
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(filename, safe='')}"

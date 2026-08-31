@@ -8,8 +8,8 @@
 
 | 種別 | バージョン | 備考 |
 | --- | --- | --- |
-| Node.js | 20.x 以上 | `node -v` で確認 |
-| npm | 9.x 以上 | Node に同梱 |
+| Node.js | 26.x 以上 | `node -v` で確認 |
+| pnpm | 11.x 以上 | `npm install -g pnpm` または `corepack enable pnpm` |
 | Python | 3.13.x（自動） | `uv` が仮想環境を管理 |
 | uv | 0.4.x 以上 | <https://docs.astral.sh/uv/> |
 | Docker (任意) | 24.x 以上 | dev/prod プロファイルで使用 |
@@ -31,7 +31,7 @@ git clone <repo>
 cd midi_player
 
 # フロントエンド依存
-npm install
+pnpm install
 
 # バックエンド依存（uv が Python 3.13 を取得）
 uv sync
@@ -55,18 +55,13 @@ chmod +x scripts/dev.sh
 
 ```bash
 # ターミナル1: フロントエンド
-npm run dev
+pnpm dev
 
-# ターミナル2: バックエンド（お好みの場所で OK）
-uv run uvicorn backend.main:app --reload --host 0.0.0.0 --port 8000
-# もしくは
-(cd backend && uv run uvicorn main:app --reload --host 0.0.0.0 --port 8000)
+# ターミナル2: バックエンド（リポジトリルートで実行）
+uv run uvicorn backend.main:app --reload --host 0.0.0.0 --port 8100
 ```
 
-> ❗ **ModuleNotFoundError への注意**  
-> - ルートからは `uv run uvicorn backend.main:app ...`  
-> - `backend/` 内からは `uv run uvicorn main:app ...`  
-> どちらも同じ仮想環境（`./.venv`）を参照するようになっています。
+> ❗ バックエンドは常にリポジトリルートから `backend.main:app` で起動します（`backend/` 内で `main:app` を指定する形式は廃止）。
 
 ### 3.3 Docker Compose
 
@@ -84,44 +79,44 @@ docker-compose --profile dev up frontend-dev backend-dev
 
 | URL | 用途 |
 | --- | --- |
-| <http://localhost:3000> | Next.js UI |
-| <http://localhost:8000> | FastAPI エンドポイント |
-| <http://localhost:8000/docs> | OpenAPI (Swagger UI) |
-| <http://localhost:8000/healthz> | ヘルスチェック |
+| <http://localhost:3100> | Next.js UI |
+| <http://localhost:8100> | FastAPI エンドポイント |
+| <http://localhost:8100/docs> | OpenAPI (Swagger UI) |
+| <http://localhost:8100/healthz> | ヘルスチェック |
 
 ### API スモークテスト
 
 ```bash
-curl -s http://localhost:8000/healthz | jq
+curl -s http://localhost:8100/healthz | jq
 ```
 
 ジョブAPIの例:
 
 ```bash
 # 正規化ジョブ投入
-curl -X POST http://localhost:8000/normalize/async \
+curl -X POST http://localhost:8100/normalize/async \
   -H "Content-Type: application/json" \
   -d '{"midi_data": {...}, "options": {}}'
 
 # ステータス確認
-curl http://localhost:8000/jobs/<JOB_ID>
+curl http://localhost:8100/jobs/<JOB_ID>
 ```
 
 ---
 
 ## 5. 日常ワークフロー
 
-### 5.1 npm タスク
+### 5.1 pnpm タスク
 
 | コマンド | 説明 |
 | --- | --- |
-| `npm run dev` | Next.js 開発サーバー |
-| `npm run lint` | ESLint |
-| `npm run type-check` | TypeScript 型チェック |
-| `npm run test` | Vitest（ユニット） |
-| `npm run test:e2e` | Playwright E2E |
-| `npm run test:e2e:ui` | Playwright UI モード |
-| `npm run build && npm start` | 本番ビルド/起動 |
+| `pnpm dev` | Next.js 開発サーバー |
+| `pnpm lint` | ESLint |
+| `pnpm type-check` | TypeScript 型チェック |
+| `pnpm test` | Vitest（ユニット） |
+| `pnpm test:e2e` | Playwright E2E |
+| `pnpm test:e2e:ui` | Playwright UI モード |
+| `pnpm build && pnpm start` | 本番ビルド/起動 |
 
 ### 5.2 Python 側
 
@@ -131,8 +126,8 @@ uv run pytest
 
 ### 5.3 CI
 
-`.github/workflows/ci.yml` で Node 20 / Python 3.13 のテストを自動実行します。  
-PR 作成前に `npm run lint && npm run type-check && uv run pytest` をローカルで行うと安全です。
+`.github/workflows/ci.yml` で Node 26 (pnpm) / Python 3.13 のテストを自動実行します。  
+PR 作成前に `pnpm lint && pnpm type-check && uv run pytest` をローカルで行うと安全です。
 
 ---
 
@@ -154,8 +149,8 @@ PR 作成前に `npm run lint && npm run type-check && uv run pytest` をロー�
 
 | 症状 | 対応 |
 | --- | --- |
-| `ModuleNotFoundError: No module named 'backend'` | ルートなら `uv run uvicorn backend.main:app ...`、`backend/` なら `uv run uvicorn main:app ...` を使う |
-| ポート 3000/8000 が使用中 | `lsof -ti:3000 -ti:8000 | xargs kill -9` |
+| `ModuleNotFoundError: No module named 'backend'` | リポジトリルートで `uv sync` 後に `uv run uvicorn backend.main:app ...` を実行する |
+| ポート 3100/8100 が使用中 | `lsof -ti:3100 -ti:8100 | xargs kill -9` |
 | uv が見つからない | 「前提条件」を再確認し uv を再インストール |
 | MIDI 解析失敗 | ファイル破損 / 非対応形式 / 50MB超過を確認 |
 

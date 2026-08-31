@@ -33,7 +33,8 @@
 ## セットアップ
 
 ### 必要環境
-- Node.js 20+
+- Node.js 26+
+- pnpm 11+（`npm install -g pnpm` または `corepack enable pnpm`）
 - Python 3.13 (uv 経由で自動取得)
 - uv (Python依存管理)
 
@@ -41,10 +42,9 @@
 
 ```bash
 # フロントエンド
-npm install
+pnpm install
 
-# バックエンド
-cd backend
+# バックエンド（ルートの pyproject.toml / uv.lock が唯一の依存定義）
 uv sync
 ```
 
@@ -52,16 +52,15 @@ uv sync
 
 ```bash
 # フロントエンド（ターミナル1）
-npm run dev
+pnpm dev
 
-# バックエンド（ターミナル2）
-cd backend
-uv run uvicorn main:app --reload
+# バックエンド（ターミナル2・リポジトリルートで実行）
+uv run uvicorn backend.main:app --reload --port 8100
 ```
 
-- フロントエンド: http://localhost:3000
-- バックエンドAPI: http://localhost:8000
-- API ドキュメント: http://localhost:8000/docs
+- フロントエンド: http://localhost:3100
+- バックエンドAPI: http://localhost:8100
+- API ドキュメント: http://localhost:8100/docs
 
 ## 正規化ルール
 
@@ -102,14 +101,14 @@ midi_player/
 │   ├── types/               # TypeScript型定義
 │   └── hooks/               # カスタムフック
 ├── backend/
-│   ├── main.py              # FastAPI アプリケーション
+│   ├── main.py              # FastAPI エントリポイント（backend.main:app）
 │   ├── models.py            # Pydanticモデル
-│   ├── parser.py            # MIDIパーサー
-│   ├── normalizer.py        # 正規化エンジン
-│   ├── validator.py         # 検証エンジン
-│   ├── exporter.py          # SMFエクスポート
-│   └── pyproject.toml       # 依存定義
+│   ├── app/                 # アプリファクトリ・設定・ミドルウェア
+│   ├── domain/              # 正規化ルール・テキストユーティリティ
+│   ├── services/            # parser / normalizer / validator / exporter / jobs
+│   └── reports/             # 統計
 ├── public/                  # 静的ファイル
+├── pyproject.toml           # バックエンド依存定義（uv.lock とセット）
 └── package.json
 ```
 
@@ -117,26 +116,24 @@ midi_player/
 
 ```bash
 # フロントエンド（Vitest）
-npm run test
+pnpm test
 
 # E2E（Playwright）
-npm run test:e2e
+pnpm test:e2e
 
-# バックエンド（pytest）
-cd backend
-uv run pytest
+# バックエンド（pytest・リポジトリルートで実行）
+uv run pytest backend
 ```
 
 ## ビルド・デプロイ
 
 ```bash
 # フロントエンド本番ビルド
-npm run build
-npm start
+pnpm build
+pnpm start
 
-# バックエンド本番実行
-cd backend
-uv run uvicorn main:app --host 0.0.0.0 --port 8000
+# バックエンド本番実行（リポジトリルートで実行）
+uv run uvicorn backend.main:app --host 0.0.0.0 --port 8100
 ```
 
 ## ロードマップ

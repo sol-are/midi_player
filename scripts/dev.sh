@@ -7,8 +7,14 @@ echo "🚀 Starting MIDI Player Development Environment..."
 
 # Check if Node.js is installed
 if ! command -v node &> /dev/null; then
-    echo "❌ Node.js is not installed. Please install Node.js 20+ first."
+    echo "❌ Node.js is not installed. Please install Node.js 26+ first."
     exit 1
+fi
+
+# Check if pnpm is installed
+if ! command -v pnpm &> /dev/null; then
+    echo "❌ pnpm is not installed. Installing pnpm..."
+    npm install -g pnpm@11
 fi
 
 # Check if Python is installed
@@ -25,13 +31,11 @@ fi
 
 # Install frontend dependencies
 echo "📦 Installing frontend dependencies..."
-npm install
+pnpm install
 
-# Install backend dependencies
+# Install backend dependencies (root pyproject.toml + uv.lock)
 echo "📦 Installing backend dependencies..."
-cd backend
 uv sync
-cd ..
 
 # Create .env if it doesn't exist
 if [ ! -f .env ]; then
@@ -39,21 +43,24 @@ if [ ! -f .env ]; then
     cp .env.example .env
 fi
 
+FRONTEND_PORT="${FRONTEND_PORT:-3100}"
+BACKEND_PORT="${BACKEND_PORT:-8100}"
+
 # Start frontend and backend concurrently
 echo "🎬 Starting servers..."
-echo "   Frontend: http://localhost:3000"
-echo "   Backend:  http://localhost:8000"
-echo "   API Docs: http://localhost:8000/docs"
+echo "   Frontend: http://localhost:${FRONTEND_PORT}"
+echo "   Backend:  http://localhost:${BACKEND_PORT}"
+echo "   API Docs: http://localhost:${BACKEND_PORT}/docs"
 echo ""
 
 # Use trap to handle Ctrl+C
 trap 'kill 0' INT
 
-# Start backend
-(cd backend && uv run uvicorn main:app --reload --host 0.0.0.0 --port 8000) &
+# Start backend (from the repository root, package-style import)
+uv run uvicorn backend.main:app --reload --host 0.0.0.0 --port "${BACKEND_PORT}" &
 
 # Start frontend
-npm run dev &
+pnpm run dev &
 
 # Wait for all background processes
 wait

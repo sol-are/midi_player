@@ -21,6 +21,7 @@ class NormalizationService:
 
     def normalize(self, midi_data: Dict[str, Any], options: Dict[str, Any]) -> Dict[str, Any]:
         normalized = deepcopy(midi_data)
+        normalized.setdefault("tracks", [])
         report_builder = ReportBuilder(normalized)
 
         start = time.perf_counter()

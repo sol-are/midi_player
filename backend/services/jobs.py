@@ -8,7 +8,6 @@ import logging
 import threading
 import time
 import uuid
-from copy import deepcopy
 from typing import Any, Callable, Dict, Optional
 
 from fastapi import BackgroundTasks
@@ -35,6 +34,8 @@ class JobStore:
         serializer: Optional[JobSerializer] = None,
         ttl_seconds: int = 3600,
     ) -> Dict[str, Any]:
+        self.prune()
+
         job_id = str(uuid.uuid4())
         job = {
             "id": job_id,
@@ -58,7 +59,7 @@ class JobStore:
             serializer,
         )
 
-        return deepcopy(job)
+        return dict(job)
 
     def _execute_job(
         self,
@@ -103,15 +104,19 @@ class JobStore:
                 self._jobs[job_id].update(payload)
 
     def get(self, job_id: str) -> Optional[Dict[str, Any]]:
+        # Polling is the only regular caller, so expiry happens here rather than in the
+        # never-polled /jobs listing. Results are never mutated once stored, so a shallow
+        # copy is enough and avoids deep-copying multi-MB payloads on every poll.
+        self.prune()
         with self._lock:
             job = self._jobs.get(job_id)
             if not job:
                 return None
-            return deepcopy(job)
+            return dict(job)
 
     def list(self) -> list[Dict[str, Any]]:
         with self._lock:
-            return [deepcopy(job) for job in self._jobs.values()]
+            return [dict(job) for job in self._jobs.values()]
 
     def prune(self) -> None:
         now = time.time()
@@ -156,5 +161,3 @@ def get_job(job_id: str) -> Optional[Dict[str, Any]]:
 def list_jobs() -> list[Dict[str, Any]]:
     job_store.prune()
     return job_store.list()
-
-

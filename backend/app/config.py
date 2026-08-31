@@ -19,7 +19,9 @@ class Settings(BaseSettings):
     description: str = "MIDI正規化・検証API"
     version: str = "0.1.0"
     api_prefix: str = ""
-    allow_origins: List[str] = ["http://localhost:3000"]
+    host: str = "0.0.0.0"
+    port: int = 8100
+    allow_origins: List[str] = ["http://localhost:3100"]
     debug: bool = False
     request_id_header: str = "X-Request-ID"
     logging: LoggingConfig = LoggingConfig()

@@ -2,8 +2,10 @@
 Pydantic Models for API Requests and Responses
 """
 
-from pydantic import BaseModel, Field
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic.alias_generators import to_camel
 
 
 class HealthResponse(BaseModel):
@@ -59,6 +61,13 @@ class MIDIFileResponse(BaseModel):
 
 
 class NormalizationOptions(BaseModel):
+    """
+    Normalization switches. The frontend sends camelCase keys, so every field is
+    accepted under both its snake_case name and its camelCase alias.
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
     convert_to_format1: bool = True
     remove_running_status: bool = True
     normalize_note_off: bool = True
@@ -69,7 +78,10 @@ class NormalizationOptions(BaseModel):
     add_missing_time_signature: bool = True
     remove_redundant_events: bool = True
     fix_invalid_deltas: bool = True
-    target_ppqn: Optional[int] = None
+    # Off by default: shifting every event so the first note lands on tick 0 changes
+    # the musical timing and must be an explicit request.
+    align_to_first_beat: bool = False
+    target_ppqn: Optional[int] = Field(default=None, alias="targetPPQN")
 
 
 class NormalizationRequest(BaseModel):
@@ -127,4 +139,3 @@ class ValidationResponse(BaseModel):
     is_valid: bool
     report: NormalizationReport
     compliance_score: float  # 0.0 to 1.0
-
