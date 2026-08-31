@@ -2,23 +2,10 @@
 
 import * as React from "react"
 import { cn } from "@/lib/utils"
+import { CIRCLE_OF_FIFTHS_KEYS } from "@/lib/key-signature"
 
-// キーの定義（MIDI標準に従う: -7から7）
 // 五度圏の順序: C → G → D → A → E → B → F♯/G♭ → D♭ → A♭ → E♭ → B♭ → F → C
-const KEYS = [
-  { value: 0, majorName: "C", minorName: "Am", angle: 0 },
-  { value: 1, majorName: "G", minorName: "Em", angle: 30 },
-  { value: 2, majorName: "D", minorName: "Bm", angle: 60 },
-  { value: 3, majorName: "A", minorName: "F♯m", angle: 90 },
-  { value: 4, majorName: "E", minorName: "C♯m", angle: 120 },
-  { value: 5, majorName: "B", minorName: "G♯m", angle: 150 },
-  { value: 6, majorName: "F♯/G♭", minorName: "D♯m/E♭m", angle: 180 },
-  { value: -5, majorName: "D♭", minorName: "B♭m", angle: 210 },
-  { value: -4, majorName: "A♭", minorName: "Fm", angle: 240 },
-  { value: -3, majorName: "E♭", minorName: "Cm", angle: 270 },
-  { value: -2, majorName: "B♭", minorName: "Gm", angle: 300 },
-  { value: -1, majorName: "F", minorName: "Dm", angle: 330 },
-]
+const KEYS = CIRCLE_OF_FIFTHS_KEYS
 
 interface CircleOfFifthsProps {
   value: { key: number; mode: "major" | "minor" }

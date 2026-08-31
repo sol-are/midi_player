@@ -9,22 +9,19 @@ import { useParseMIDI, useNormalizeJob } from "@/lib/api-hooks"
 import { useToast } from "@/hooks/use-toast"
 
 export default function Home() {
-  const { currentData, addSession, setNormalizedData, setLoading, normalizationOptions } = useMIDIStore()
+  const currentData = useMIDIStore((state) => state.currentData)
+  const loadFile = useMIDIStore((state) => state.loadFile)
+  const setNormalizedData = useMIDIStore((state) => state.setNormalizedData)
+  const normalizationOptions = useMIDIStore((state) => state.normalizationOptions)
   const { toast } = useToast()
   const parseMutation = useParseMIDI()
   const normalizeJob = useNormalizeJob()
 
   const handleFileSelect = async (files: File[]) => {
-    if (files.length === 0) return
-
-    // 複数ファイルを処理
     for (const file of files) {
-      setLoading(true)
-
       try {
-        // パース
         const parseResult = await parseMutation.mutateAsync(file)
-        addSession(parseResult.midi_data, file.name)
+        loadFile(parseResult.midi_data)
 
         toast({
           title: "読み込み成功",
@@ -48,7 +45,11 @@ export default function Home() {
           }
         } catch (normalizeError) {
           console.error("Normalization error:", normalizeError)
-          // 正規化に失敗してもオリジナルデータは表示
+          toast({
+            title: "正規化に失敗しました",
+            description: `${file.name}: ${normalizeError instanceof Error ? normalizeError.message : "元のデータを表示します"}`,
+            variant: "destructive",
+          })
         }
       } catch (error) {
         console.error("Parse error:", error)
@@ -57,8 +58,6 @@ export default function Home() {
           description: `${file.name}: ${error instanceof Error ? error.message : "読み込みに失敗しました"}`,
           variant: "destructive",
         })
-      } finally {
-        setLoading(false)
       }
     }
   }

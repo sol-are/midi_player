@@ -10,68 +10,58 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { getSeeMusicEngine } from "@/components/piano-roll/SeeMusicPianoRoll"
-import { getDAWEngine } from "@/components/piano-roll/PianoRoll"
+import { getPlaybackController } from "@/lib/playback-controller"
 import { cn } from "@/lib/utils"
 
 export const ControlPanel = React.memo(function ControlPanel() {
-  const { 
-    zoom, 
-    setZoom, 
-    noteColorMode, 
-    setNoteColorMode,
-    quantizeValue,
-    quantizeTriplet,
-    gridVisible,
-    setQuantizeValue,
-    setQuantizeTriplet,
-    toggleGridVisible,
-    viewerMode,
-    setViewerMode,
-    playback,
-    setPlayback,
-    currentData,
-    seeMusicShowNoteNames,
-    toggleSeeMusicNoteNames,
-  } = useMIDIStore()
+  const zoom = useMIDIStore((state) => state.zoom)
+  const setZoom = useMIDIStore((state) => state.setZoom)
+  const noteColorMode = useMIDIStore((state) => state.noteColorMode)
+  const setNoteColorMode = useMIDIStore((state) => state.setNoteColorMode)
+  const quantizeValue = useMIDIStore((state) => state.quantizeValue)
+  const quantizeTriplet = useMIDIStore((state) => state.quantizeTriplet)
+  const gridVisible = useMIDIStore((state) => state.gridVisible)
+  const setQuantizeValue = useMIDIStore((state) => state.setQuantizeValue)
+  const setQuantizeTriplet = useMIDIStore((state) => state.setQuantizeTriplet)
+  const toggleGridVisible = useMIDIStore((state) => state.toggleGridVisible)
+  const viewerMode = useMIDIStore((state) => state.viewerMode)
+  const setViewerMode = useMIDIStore((state) => state.setViewerMode)
+  const isPlaying = useMIDIStore((state) => state.playback.isPlaying)
+  const hasData = useMIDIStore((state) => state.currentData !== null)
+  const seeMusicShowNoteNames = useMIDIStore((state) => state.seeMusicShowNoteNames)
+  const toggleSeeMusicNoteNames = useMIDIStore((state) => state.toggleSeeMusicNoteNames)
 
   const handleZoomIn = React.useCallback(() => setZoom(zoom * 1.2), [zoom, setZoom])
   const handleZoomOut = React.useCallback(() => setZoom(zoom / 1.2), [zoom, setZoom])
-  
+
   const handleReset = React.useCallback(() => {
-    // 再生エンジンを取得
-    const engine = viewerMode === "seemusic" ? getSeeMusicEngine() : getDAWEngine()
-    
-    if (engine) {
-      engine.stop()
-      setPlayback({ isPlaying: false, isPaused: false, currentTick: 0 })
+    const controller = getPlaybackController(viewerMode)
+
+    if (controller) {
+      controller.stop()
     } else if (viewerMode === "piano-roll") {
-      // DAWモードで再生していない場合はズームリセット
+      // DAWモードで再生エンジンが無い場合はズームリセット
       setZoom(1.0)
     }
-  }, [viewerMode, setZoom, setPlayback])
+  }, [viewerMode, setZoom])
 
   const handlePlayPause = React.useCallback(async () => {
-    // 再生エンジンを取得
-    const engine = viewerMode === "seemusic" ? getSeeMusicEngine() : getDAWEngine()
-    
-    if (engine) {
-      if (playback.isPlaying) {
-        engine.pause()
-        setPlayback({ isPlaying: false, isPaused: true })
-      } else {
-        await engine.play(playback.currentTick)
-        setPlayback({ isPlaying: true, isPaused: false })
-      }
+    const controller = getPlaybackController(viewerMode)
+    if (!controller) return
+
+    if (isPlaying) {
+      controller.pause()
+    } else {
+      await controller.play()
     }
-  }, [viewerMode, playback, setPlayback])
+  }, [viewerMode, isPlaying])
 
   const colorModeLabels: Record<NoteColorMode, string> = {
     velocity: 'ベロシティ',
     track: 'トラック',
     pitch: 'ピッチ'
   }
-  
+
   const quantizeValues: QuantizeValue[] = ["1/1", "1/2", "1/4", "1/8", "1/16", "1/32", "1/64"]
 
   const viewerModes: Array<{
@@ -83,8 +73,6 @@ export const ControlPanel = React.memo(function ControlPanel() {
     { value: "piano-roll", label: "DAW", caption: "Logicスタイル", icon: Music },
     { value: "seemusic", label: "seeMusic", caption: "ビジュアル演出", icon: Sparkles },
   ]
-
-  const canControlPlayback = Boolean(currentData)
 
   return (
     <div className="border-b border-white/10 bg-[#0f1116]/85 backdrop-blur-xl">
@@ -102,7 +90,7 @@ export const ControlPanel = React.memo(function ControlPanel() {
                   className={cn(
                     "group flex items-center gap-1.5 rounded-full px-3 py-1.5 text-left transition-all duration-200",
                     isActive
-                      ? "bg-gradient-to-r from-sky-500/80 via-indigo-500/80 to-purple-500/80 text-white shadow-md shadow-sky-500/30"
+                      ? "bg-linear-to-r from-sky-500/80 via-indigo-500/80 to-purple-500/80 text-white shadow-md shadow-sky-500/30"
                       : "text-slate-300 hover:bg-white/10 hover:text-white"
                   )}
                   title={mode.caption}
@@ -128,7 +116,7 @@ export const ControlPanel = React.memo(function ControlPanel() {
               size="icon"
               onClick={handleReset}
               aria-label="最初に戻る"
-              disabled={!canControlPlayback}
+              disabled={!hasData}
               className="h-7 w-7 rounded-full bg-white/5 text-slate-200 shadow-inner shadow-black/30 transition hover:bg-white/10 disabled:opacity-40"
               title={viewerMode === "piano-roll" ? "最初に戻る / ズームリセット" : "最初に戻る"}
             >
@@ -138,22 +126,22 @@ export const ControlPanel = React.memo(function ControlPanel() {
               variant="ghost"
               size="icon"
               onClick={handlePlayPause}
-              aria-label={playback.isPlaying ? "一時停止" : "再生"}
-              disabled={!canControlPlayback}
+              aria-label={isPlaying ? "一時停止" : "再生"}
+              disabled={!hasData}
               className={cn(
                 "h-8 w-8 rounded-full bg-white/5 text-slate-200 shadow-inner shadow-black/30 transition hover:bg-white/10 disabled:opacity-40",
-                playback.isPlaying && "bg-sky-500/25 text-white hover:bg-sky-500/30"
+                isPlaying && "bg-sky-500/25 text-white hover:bg-sky-500/30"
               )}
               title={viewerMode === "piano-roll" ? "MIDI再生 (Logic Pro風)" : "MIDI再生 (seeMusic風)"}
             >
-              {playback.isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+              {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
             </Button>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           {viewerMode === "piano-roll" && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-white/5 bg-white/5 px-2 py-1 shadow-inner shadow-black/20 backdrop-blur">
+            <div className="flex items-center gap-1.5 rounded-lg border border-white/5 bg-white/5 px-2 py-1 shadow-inner shadow-black/20 backdrop-blur-sm">
               <span className="text-[10px] font-semibold uppercase tracking-[0.25em] text-slate-400">
                 GRID
               </span>
@@ -219,7 +207,7 @@ export const ControlPanel = React.memo(function ControlPanel() {
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 rounded-lg border border-white/5 bg-white/5 px-2 py-1 shadow-inner shadow-black/20 backdrop-blur">
+          <div className="flex items-center gap-1.5 rounded-lg border border-white/5 bg-white/5 px-2 py-1 shadow-inner shadow-black/20 backdrop-blur-sm">
             <Palette className="h-3.5 w-3.5 text-slate-400" />
             <div className="flex items-center gap-0.5 rounded-md bg-black/20 p-0.5">
               {(['velocity', 'track', 'pitch'] as NoteColorMode[]).map((mode) => (
@@ -242,7 +230,7 @@ export const ControlPanel = React.memo(function ControlPanel() {
           </div>
 
           {viewerMode === "seemusic" && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-purple-500/20 bg-purple-500/10 px-2 py-1 text-purple-100 shadow-inner shadow-purple-900/30 backdrop-blur">
+            <div className="flex items-center gap-1.5 rounded-lg border border-purple-500/20 bg-purple-500/10 px-2 py-1 text-purple-100 shadow-inner shadow-purple-900/30 backdrop-blur-sm">
               <Button
                 variant="ghost"
                 size="sm"
@@ -259,7 +247,7 @@ export const ControlPanel = React.memo(function ControlPanel() {
             </div>
           )}
 
-          <div className="flex items-center gap-1.5 rounded-lg border border-white/5 bg-white/5 px-2 py-1 shadow-inner shadow-black/20 backdrop-blur">
+          <div className="flex items-center gap-1.5 rounded-lg border border-white/5 bg-white/5 px-2 py-1 shadow-inner shadow-black/20 backdrop-blur-sm">
             <span className="min-w-[40px] text-right font-mono text-xs text-slate-300">
               {Math.round(zoom * 100)}%
             </span>
@@ -287,6 +275,3 @@ export const ControlPanel = React.memo(function ControlPanel() {
     </div>
   )
 })
-
-
-

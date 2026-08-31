@@ -10,6 +10,9 @@ import { TrackEditor } from "./TrackEditor"
 import { MetaTrackMergeDialog } from "@/components/meta-track/MetaTrackMergeDialog"
 import { parseMIDIFile, normalizeMIDI } from "@/lib/api-client"
 import { useToast } from "@/hooks/use-toast"
+import { describeFileRejections, MAX_UPLOAD_SIZE_BYTES, MIDI_ACCEPT } from "@/lib/upload"
+import { rescaleTrackTicks } from "@/lib/midi-events"
+import type { MIDIFile, MIDITrack } from "@/types/midi"
 import {
   DndContext,
   closestCenter,
@@ -87,9 +90,9 @@ const SortableTrackItem = React.memo(function SortableTrackItem({
             {...attributes}
             {...listeners}
             className={cn(
-              "flex-shrink-0 p-1 cursor-grab active:cursor-grabbing",
+              "shrink-0 p-1 cursor-grab active:cursor-grabbing",
               "hover:bg-accent rounded transition-colors",
-              "focus:outline-none focus:ring-2 focus:ring-primary",
+              "focus:outline-hidden focus:ring-2 focus:ring-primary",
               "touch-none",
               isDragging && "cursor-grabbing"
             )}
@@ -117,7 +120,7 @@ const SortableTrackItem = React.memo(function SortableTrackItem({
             }}
           >
             <div className={cn(
-              "flex-shrink-0 w-8 h-8 rounded flex items-center justify-center transition-colors",
+              "shrink-0 w-8 h-8 rounded flex items-center justify-center transition-colors",
               isSelected ? "bg-primary text-primary-foreground" : "bg-primary/10 text-primary"
             )}>
               <Volume2 className="h-4 w-4" />
@@ -129,12 +132,12 @@ const SortableTrackItem = React.memo(function SortableTrackItem({
                   {track.name || `Track ${index}`}
                 </h3>
                 <div className="flex items-center gap-1.5">
-                  <span className="text-[10px] text-muted-foreground flex-shrink-0">
+                  <span className="text-[10px] text-muted-foreground shrink-0">
                     T{index}
                   </span>
                   <button
                     onClick={onToggleExpanded}
-                    className="p-1 hover:bg-accent rounded transition-colors focus:outline-none focus:ring-2 focus:ring-primary"
+                    className="p-1 hover:bg-accent rounded transition-colors focus:outline-hidden focus:ring-2 focus:ring-primary"
                     aria-label={isExpanded ? "折りたたむ" : "展開する"}
                     aria-expanded={isExpanded}
                   >
@@ -181,7 +184,7 @@ const SortableTrackItem = React.memo(function SortableTrackItem({
       {/* トラック編集パネル */}
       {isExpanded && (
         <div className="mt-1.5 ml-2 animate-in fade-in slide-in-from-top-1 duration-300">
-          <Card className="border-l-4 border-l-primary/50 shadow-sm">
+          <Card className="border-l-4 border-l-primary/50 shadow-xs">
             <TrackEditor trackIndex={index} />
           </Card>
         </div>
@@ -194,12 +197,12 @@ export const TrackList = React.memo(function TrackList() {
   const currentData = useMIDIStore((state) => state.currentData)
   const selectedTrackIndex = useMIDIStore((state) => state.selectedTrackIndex)
   const setSelectedTrack = useMIDIStore((state) => state.setSelectedTrack)
-  const addTracksToSession = useMIDIStore((state) => state.addTracksToSession)
+  const setCurrentData = useMIDIStore((state) => state.setCurrentData)
   const reorderTracks = useMIDIStore((state) => state.reorderTracks)
   const { toast } = useToast()
   const [isDragging, setIsDragging] = React.useState(false)
   const [dialogOpen, setDialogOpen] = React.useState(false)
-  const [pendingTracks, setPendingTracks] = React.useState<any>(null)
+  const [pendingTracks, setPendingTracks] = React.useState<MIDIFile | null>(null)
   const [pendingFileName, setPendingFileName] = React.useState("")
   const [isProcessing, setIsProcessing] = React.useState(false)
   const [expandedTrackIndices, setExpandedTrackIndices] = React.useState<Set<number>>(new Set())
@@ -307,13 +310,14 @@ export const TrackList = React.memo(function TrackList() {
     async (acceptedFiles: File[], rejectedFiles: FileRejection[]) => {
       setIsDragging(false)
 
-      if (rejectedFiles.length > 0) {
+      // 拒否されたファイルがあっても、受理されたファイルはそのまま処理する
+      const rejectionMessage = describeFileRejections(rejectedFiles)
+      if (rejectionMessage) {
         toast({
-          title: "エラー",
-          description: "MIDIファイル (.mid, .midi) のみアップロード可能です",
+          title: "追加できないファイルがあります",
+          description: rejectionMessage,
           variant: "destructive",
         })
-        return
       }
 
       if (acceptedFiles.length === 0) return
@@ -379,24 +383,26 @@ export const TrackList = React.memo(function TrackList() {
       try {
         setIsProcessing(true)
 
+        // PPQN が異なるファイルは tick を換算してから取り込む（換算しないと長さ・速度が変わる）
+        const sessionDivision = currentData.division || 480
+        const importedDivision = pendingTracks.division || 480
+        const tickScale = sessionDivision / importedDivision
+        const scaleTrack = (track: MIDITrack) => rescaleTrackTicks(track, tickScale)
+
         // 新しいトラックを抽出（Track 0以外の演奏トラック）
         // 正規化済みなのでTrack 0は確実にメタトラック
-        const newPerformanceTracks = pendingTracks.tracks.filter(
-          (track: any) => track.index !== 0
-        )
+        const newPerformanceTracks = pendingTracks.tracks.filter((track) => track.index !== 0).map(scaleTrack)
 
         // 既存のトラック（Track 0はメタトラック、それ以降は演奏トラック）
         const existingTracks = [...currentData.tracks]
-        const existingPerformanceTracks = existingTracks.filter((track: any) => track.index !== 0)
+        const existingPerformanceTracks = existingTracks.filter((track) => track.index !== 0)
 
         // メタトラックを決定
-        let metaTrack
+        let metaTrack: MIDITrack
         if (useExisting) {
-          // 既存のメタトラックを使用
-          metaTrack = existingTracks.find((t: any) => t.index === 0) || existingTracks[0]
+          metaTrack = existingTracks.find((t) => t.index === 0) || existingTracks[0]
         } else {
-          // 新しいメタトラックを使用
-          metaTrack = pendingTracks.tracks.find((t: any) => t.index === 0) || pendingTracks.tracks[0]
+          metaTrack = scaleTrack(pendingTracks.tracks.find((t) => t.index === 0) || pendingTracks.tracks[0])
         }
 
         // メタトラックのインデックスを0に固定
@@ -405,13 +411,10 @@ export const TrackList = React.memo(function TrackList() {
           index: 0,
         }
 
-        // 新しいトラックにインデックスを再割り当て
-        // 既存の最大インデックスを取得
-        const existingMaxIndex = existingPerformanceTracks.length > 0 
-          ? Math.max(...existingPerformanceTracks.map((t: any) => t.index))
-          : 0
+        // 新しいトラックには既存の最大インデックスの続きを割り当てる
+        const existingMaxIndex = existingPerformanceTracks.reduce((max, t) => Math.max(max, t.index), 0)
 
-        const reindexedNewTracks = newPerformanceTracks.map((track: any, idx: number) => ({
+        const reindexedNewTracks = newPerformanceTracks.map((track, idx) => ({
           ...track,
           index: existingMaxIndex + idx + 1,
         }))
@@ -433,7 +436,7 @@ export const TrackList = React.memo(function TrackList() {
           tracks: mergedTracks,
         }
 
-        addTracksToSession(updatedData)
+        setCurrentData(updatedData)
 
         toast({
           title: "トラック追加完了",
@@ -454,19 +457,16 @@ export const TrackList = React.memo(function TrackList() {
         setIsProcessing(false)
       }
     },
-    [pendingTracks, currentData, pendingFileName, addTracksToSession, toast]
+    [pendingTracks, currentData, pendingFileName, setCurrentData, toast]
   )
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
     onDragEnter: () => setIsDragging(true),
     onDragLeave: () => setIsDragging(false),
-    accept: {
-      "audio/midi": [".mid", ".midi"],
-      "audio/x-midi": [".mid", ".midi"],
-    },
+    accept: MIDI_ACCEPT,
     multiple: false,
-    maxSize: 50 * 1024 * 1024, // 50MB
+    maxSize: MAX_UPLOAD_SIZE_BYTES,
     noClick: true, // クリックでのファイル選択は無効化（トラック選択と競合するため）
   })
 
@@ -484,7 +484,7 @@ export const TrackList = React.memo(function TrackList() {
 
         {/* ファイルドラッグオーバーレイ */}
         {isDragActive && (
-          <div className="absolute inset-0 z-50 bg-primary/10 backdrop-blur-sm border-2 border-dashed border-primary flex items-center justify-center">
+          <div className="absolute inset-0 z-50 bg-primary/10 backdrop-blur-xs border-2 border-dashed border-primary flex items-center justify-center">
             <div className="text-center p-6">
               <Upload className="h-12 w-12 text-primary mx-auto mb-3 animate-bounce" />
               <p className="text-lg font-semibold text-primary">トラックを追加</p>
@@ -560,11 +560,11 @@ export const TrackList = React.memo(function TrackList() {
               {activeTrack ? (
                 <Card className="p-2 shadow-2xl ring-2 ring-primary bg-background">
                   <div className="flex items-start gap-2">
-                    <button className="flex-shrink-0 p-1 cursor-grabbing">
+                    <button className="shrink-0 p-1 cursor-grabbing">
                       <GripVertical className="h-5 w-5 text-muted-foreground" />
                     </button>
                     <div className="flex items-start gap-2 flex-1 min-w-0">
-                      <div className="flex-shrink-0 w-8 h-8 rounded flex items-center justify-center bg-primary text-primary-foreground">
+                      <div className="shrink-0 w-8 h-8 rounded flex items-center justify-center bg-primary text-primary-foreground">
                         <Volume2 className="h-4 w-4" />
                       </div>
                       <div className="flex-1 min-w-0">

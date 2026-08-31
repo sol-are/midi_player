@@ -2,9 +2,16 @@
 
 import * as React from "react"
 import { Gauge } from "lucide-react"
-import { cn } from "@/lib/utils"
+import { cn, midiNoteToName } from "@/lib/utils"
 import { useMIDIStore } from "@/lib/store"
-import { MIDIPlaybackEngine, NoteEvent } from "@/lib/midi-playback"
+import { MIDIPlaybackEngine } from "@/lib/midi-playback"
+import { extractNotes, findTimeSignature, getTempoAtTick, getTicksPerMeasure } from "@/lib/midi-events"
+import { INTRO_MEASURES } from "@/lib/piano-roll-geometry"
+import {
+  createPlaybackController,
+  registerPlaybackController,
+  type PlaybackController,
+} from "@/lib/playback-controller"
 
 interface SeeMusicPianoRollProps {
   className?: string
@@ -26,7 +33,6 @@ const NOTE_BORDER_WIDTH = 1 // ノートの境界線の太さ
 const GUIDE_LINE_INTERVAL = 150 // ガイドラインの間隔（ピクセル）
 const FPS_TARGET = 60 // 目標FPS
 const FRAME_TIME = 1000 / FPS_TARGET // フレーム時間
-const INTRO_MEASURES = 3 // 冒頭の休符小節数
 const NOTE_LABEL_MIN_HEIGHT = 10 // これ未満のノートは従来通り非表示
 const NOTE_LABEL_COMFORT_HEIGHT = 28 // この高さで最大サイズのラベル
 const NOTE_LABEL_MIN_WIDTH = 7 // 細すぎるノートではラベルを出さない
@@ -60,15 +66,6 @@ interface Particle {
   size: number
 }
 
-// グローバルエンジンインスタンス（ControlPanelと共有）
-let globalEngine: MIDIPlaybackEngine | null = null
-let globalIntroOffsetTick: number = 0
-let globalIntroTimerRef: { current: number | null } = { current: null }
-let globalCurrentTickRef: { current: number } = { current: 0 }
-let globalSetPlayback: ((state: any) => void) | null = null
-let globalPlaybackSpeed: number = 1.0
-let globalPPQN: number = 480
-
 interface NoteLabelMetrics {
   fontSize: number
   padding: number
@@ -100,86 +97,6 @@ const computeNoteLabelMetrics = (
   return { fontSize, padding, borderRadius, verticalAdjust }
 }
 
-// イントロ期間を処理してからMIDI再生を開始する関数
-const playWithIntro = async (startTick: number, baseTempo?: number) => {
-  if (!globalEngine || !globalSetPlayback) return
-  
-  // イントロ期間をクリア
-  if (globalIntroTimerRef.current) {
-    cancelAnimationFrame(globalIntroTimerRef.current)
-    globalIntroTimerRef.current = null
-  }
-  
-  if (startTick < 0) {
-    // 負のtickから開始：イントロ期間を手動でアニメーション
-    globalCurrentTickRef.current = startTick
-    globalSetPlayback({ currentTick: startTick, isPlaying: true, isPaused: false })
-    
-    const startTime = performance.now()
-    const introTicks = Math.abs(startTick)
-    const ppqn = globalEngine?.getPPQN() ?? globalPPQN ?? 480
-    const resolvedTempo =
-      baseTempo ?? globalEngine?.getTempoAtTick(0) ?? globalEngine?.getBaseTempo() ?? 120
-    const ticksPerSecond = (resolvedTempo / 60) * ppqn * globalPlaybackSpeed
-    const introDuration = (introTicks / ticksPerSecond) * 1000 // ミリ秒
-    
-    const animateIntro = (currentTime: number) => {
-      const elapsed = currentTime - startTime
-      const progress = Math.min(elapsed / introDuration, 1.0)
-      const currentTick = startTick + introTicks * progress
-      
-      globalCurrentTickRef.current = currentTick
-      globalSetPlayback?.({ currentTick })
-      
-      if (progress < 1.0) {
-        globalIntroTimerRef.current = requestAnimationFrame(animateIntro)
-      } else {
-        // イントロ終了、実際のMIDI再生を開始
-        globalIntroTimerRef.current = null
-        globalEngine?.play(0)
-      }
-    }
-    
-    globalIntroTimerRef.current = requestAnimationFrame(animateIntro)
-  } else {
-    // 0以上のtickから開始：通常の再生
-    await globalEngine.play(startTick)
-  }
-}
-
-export const getSeeMusicEngine = () => {
-  if (!globalEngine) return null
-  // カスタムplayメソッドでラップしたエンジンを返す
-  return {
-    ...globalEngine,
-    play: async (startTick: number = 0) => {
-      const baseTempo = globalEngine?.getBaseTempo() || 120
-      await playWithIntro(startTick, baseTempo)
-    },
-    stop: () => {
-      if (globalIntroTimerRef.current) {
-        cancelAnimationFrame(globalIntroTimerRef.current)
-        globalIntroTimerRef.current = null
-      }
-      globalEngine?.stop()
-      if (globalSetPlayback) {
-        globalSetPlayback({ currentTick: globalIntroOffsetTick, isPlaying: false, isPaused: false })
-      }
-    },
-    pause: () => {
-      if (globalIntroTimerRef.current) {
-        cancelAnimationFrame(globalIntroTimerRef.current)
-        globalIntroTimerRef.current = null
-      }
-      globalEngine?.pause()
-    }
-  } as MIDIPlaybackEngine
-}
-
-export const setSeeMusicEngine = (engine: MIDIPlaybackEngine | null) => {
-  globalEngine = engine
-}
-
 export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoRollProps>(
   function SeeMusicPianoRoll({ className }, ref) {
     const containerRef = React.useRef<HTMLDivElement>(null)
@@ -193,7 +110,9 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
     const selectedTrackIndex = useMIDIStore((state) => state.selectedTrackIndex)
     const zoom = useMIDIStore((state) => state.zoom)
     const noteColorMode = useMIDIStore((state) => state.noteColorMode)
-    const playback = useMIDIStore((state) => state.playback)
+    // ストア上の tick は間引かれている（描画は 60fps の currentTickRef を使う）
+    const storeTick = useMIDIStore((state) => state.playback.currentTick)
+    const activeNotes = useMIDIStore((state) => state.playback.activeNotes)
     const setPlayback = useMIDIStore((state) => state.setPlayback)
     const addActiveNote = useMIDIStore((state) => state.addActiveNote)
     const removeActiveNote = useMIDIStore((state) => state.removeActiveNote)
@@ -204,81 +123,35 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
     const [dimensions, setDimensions] = React.useState({ width: 0, height: 0 })
     const particlesRef = React.useRef<Particle[]>([])
     const engineRef = React.useRef<MIDIPlaybackEngine | null>(null)
-    const notesRef = React.useRef<NoteEvent[]>([])
+    const controllerRef = React.useRef<PlaybackController | null>(null)
     const particleAnimationFrameId = React.useRef<number | null>(null)
     const currentTickRef = React.useRef<number>(0)
     const createParticlesRef = React.useRef<((midiNote: number, velocity: number, trackIndex: number) => void) | null>(null)
     // アクティブノートの色情報を保存（note -> {velocity, trackIndex}）
     const activeNoteColorsRef = React.useRef<Map<number, { velocity: number; trackIndex: number }>>(new Map())
-    // 初期オフセットtickを保存
-    const initialOffsetTickRef = React.useRef<number>(0)
-    // イントロ期間のタイマー
-    const introTimerRef = React.useRef<number | null>(null)
-    
+    // エンジン生成時に使う再生速度（速度変更はエンジンを作り直さず反映する）
+    const playbackSpeedRef = React.useRef(playbackSpeed)
+    playbackSpeedRef.current = playbackSpeed
+
+    // 全トラックのノート（エンジンと描画で共有）と、表示対象トラックのノート
+    const allNotes = React.useMemo(() => extractNotes(currentData), [currentData])
+    const visibleNotes = React.useMemo(
+      () =>
+        selectedTrackIndex === null ? allNotes : allNotes.filter((note) => note.trackIndex === selectedTrackIndex),
+      [allNotes, selectedTrackIndex]
+    )
+
     // 現在の落下速度（再生速度と連動）
     const scrollSpeed = React.useMemo(() => {
       return BASE_VIEWPORT_SCROLL_SPEED * playbackSpeed
     }, [playbackSpeed])
 
-    // 現在のtick位置に応じたBPMを取得（MIDIデータから）
-    const getBPMAtTick = React.useCallback((tick: number): number | null => {
-      if (!currentData?.tracks?.[0]) return null
-      
-      const metaTrack = currentData.tracks[0]
-      const events = metaTrack.events || []
-      
-      // テンポイベントを取得
-      const tempoEvents = events.filter(
-        (e: any) => (e.type === "set_tempo" || e.meta_type === "set_tempo" || 
-                    (e.type === "meta" && e.metaType === "set_tempo")) &&
-                    e.tick !== undefined
-      )
-      
-      if (tempoEvents.length === 0) return 120 // デフォルトBPM
-      
-      // 現在のtick位置以前の最新のテンポイベントを見つける
-      let latestTempoEvent = null
-      let latestTick = -1
-      
-      for (const event of tempoEvents) {
-        const eventTick = event.tick || 0
-        if (eventTick <= tick && eventTick > latestTick) {
-          latestTick = eventTick
-          latestTempoEvent = event
-        }
-      }
-      
-      // テンポイベントが見つからない場合は最初のイベントを使用
-      if (!latestTempoEvent && tempoEvents.length > 0) {
-        latestTempoEvent = tempoEvents[0]
-      }
-      
-      if (!latestTempoEvent) return 120
-      
-      // BPMを取得
-      let bpm = 120
-      if (latestTempoEvent.data?.bpm) {
-        bpm = latestTempoEvent.data.bpm
-      } else if (latestTempoEvent.data?.microseconds_per_quarter_note) {
-        bpm = 60000000 / latestTempoEvent.data.microseconds_per_quarter_note
-      } else if (latestTempoEvent.data?.microsecondsPerBeat) {
-        bpm = 60000000 / latestTempoEvent.data.microsecondsPerBeat
-      }
-      
-      return bpm
-    }, [currentData])
-
-    // 現在のBPMを計算（現在のtick位置のBPM × 再生速度）
+    // 現在のBPM（現在位置のテンポ × 再生速度）
     const currentBPM = React.useMemo(() => {
-      const tempoFromEngine = engineRef.current?.getTempoAtTick(playback.currentTick)
-      if (tempoFromEngine) {
-        return tempoFromEngine * playbackSpeed
-      }
       if (!currentData) return null
-      const baseBPM = getBPMAtTick(playback.currentTick)
-      if (baseBPM === null) return null
-      return baseBPM * playbackSpeed
-    }, [currentData, playback.currentTick, playbackSpeed, getBPMAtTick])
+      const tempo = engineRef.current?.getTempoAtTick(storeTick) ?? getTempoAtTick(currentData, storeTick)
+      return tempo * playbackSpeed
+    }, [currentData, storeTick, playbackSpeed])
 
     // 画面幅に合わせてピアノのサイズを計算（白鍵ベース - 最大サイズ拡大）
     const pianoWidth = React.useMemo(() => {
@@ -293,116 +166,61 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
       return whiteKeyWidth * 0.6
     }, [whiteKeyWidth])
 
-    // playback.currentTickをrefに同期
-    React.useEffect(() => {
-      currentTickRef.current = playback.currentTick
-    }, [playback.currentTick])
-
     // playbackSpeedの変更をエンジンに反映
     React.useEffect(() => {
-      if (engineRef.current) {
-        engineRef.current.setPlaybackSpeed(playbackSpeed)
-      }
-      globalPlaybackSpeed = playbackSpeed
+      controllerRef.current?.setPlaybackSpeed(playbackSpeed)
     }, [playbackSpeed])
 
     // MIDIデータが変更されたらエンジンを初期化
     React.useEffect(() => {
       if (!currentData) return
 
-      const initEngine = async () => {
-        // 既存のエンジンをクリーンアップ
-        if (engineRef.current) {
-          engineRef.current.dispose()
-          engineRef.current = null
-        }
+      const engine = new MIDIPlaybackEngine()
+      engine.loadMIDIData(currentData, allNotes)
+      engineRef.current = engine
 
-        // 新しいエンジンを作成
-        const newEngine = new MIDIPlaybackEngine()
-        engineRef.current = newEngine
-        setSeeMusicEngine(newEngine)
+      // 冒頭の休符分のtickオフセットを計算
+      const ppqn = currentData.division || 480
+      const ticksPerMeasure = getTicksPerMeasure(ppqn, findTimeSignature(currentData))
+      const introOffsetTicks = -ticksPerMeasure * INTRO_MEASURES
 
-        await newEngine.loadMIDI(currentData)
-        notesRef.current = newEngine.getNotes()
-        
-        // 初期再生速度を設定（MIDIロード後に設定することで、正しいテンポに対して倍率が適用される）
-        newEngine.setPlaybackSpeed(playbackSpeed)
+      const controller = createPlaybackController({
+        engine,
+        introOffsetTick: introOffsetTicks,
+        setPlayback,
+        playbackSpeed: playbackSpeedRef.current,
+        onTick: (tick) => {
+          currentTickRef.current = tick
+        },
+        onNoteOn: (note) => {
+          addActiveNote(note.note)
+          activeNoteColorsRef.current.set(note.note, { velocity: note.velocity, trackIndex: note.trackIndex })
+          createParticlesRef.current?.(note.note, note.velocity, note.trackIndex)
+        },
+        onNoteOff: (note) => {
+          removeActiveNote(note.note)
+          activeNoteColorsRef.current.delete(note.note)
+        },
+      })
+      controllerRef.current = controller
+      registerPlaybackController("seemusic", controller)
 
-        // タイムシグネチャとPPQNを取得
-        const ppqn = currentData.division || 480
-        globalPPQN = ppqn
-        let timeSignature = { numerator: 4, denominator: 4 }
-        for (const track of currentData.tracks || []) {
-          for (const event of track.events || []) {
-            if (event.type === "meta" && event.metaType === "time_signature") {
-              timeSignature = { numerator: event.data.numerator, denominator: event.data.denominator }
-              break
-            }
-          }
-          if (timeSignature.numerator !== 4 || timeSignature.denominator !== 4) break
-        }
-        
-        // 冒頭の休符分のtickオフセットを計算
-        const ticksPerMeasure = ppqn * timeSignature.numerator * (4 / timeSignature.denominator)
-        const introOffsetTicks = -ticksPerMeasure * INTRO_MEASURES
-        initialOffsetTickRef.current = introOffsetTicks
-        globalIntroOffsetTick = introOffsetTicks
-        globalCurrentTickRef = currentTickRef
-        globalSetPlayback = setPlayback
-        globalPlaybackSpeed = playbackSpeed
-
-        // 最大tickを計算してdurationに設定（オフセット分を加算）
-        const maxTick = notesRef.current.length > 0 
-          ? Math.max(...notesRef.current.map(n => n.endTick))
-          : 0
-        setPlayback({ duration: maxTick, currentTick: introOffsetTicks })
-
-        // コールバックを設定
-        newEngine.setOnTickUpdate((tick) => {
-          // 負のtick期間もカウントアップ
-          if (tick < 0) {
-            // イントロ期間中はtickを手動で進める
-            currentTickRef.current = tick
-            setPlayback({ currentTick: tick })
-          } else {
-            setPlayback({ currentTick: tick })
-          }
-        })
-
-        newEngine.setOnNoteOn((note, velocity, channel) => {
-          // 負のtick（冒頭の休符期間）では音を鳴らさない
-          const currentTick = currentTickRef.current
-          if (currentTick < 0) return
-          
-          addActiveNote(note)
-          // 現在のtickとノート番号から該当するノートイベントを見つけてトラックインデックスを取得
-          const noteEvent = notesRef.current.find(
-            (n) => n.note === note && n.startTick <= currentTick && n.endTick >= currentTick
-          )
-          const trackIndex = noteEvent?.trackIndex ?? 0
-          // 色情報を保存
-          activeNoteColorsRef.current.set(note, { velocity, trackIndex })
-          createParticlesRef.current?.(note, velocity, trackIndex)
-        })
-
-        newEngine.setOnNoteOff((note, channel) => {
-          removeActiveNote(note)
-          // 色情報を削除
-          activeNoteColorsRef.current.delete(note)
-        })
-
+      let maxTick = 0
+      for (const note of allNotes) {
+        if (note.endTick > maxTick) maxTick = note.endTick
       }
-
-      initEngine()
+      currentTickRef.current = introOffsetTicks
+      setPlayback({ duration: maxTick, currentTick: introOffsetTicks, isPlaying: false, isPaused: false })
 
       return () => {
-        if (engineRef.current) {
-          engineRef.current.dispose()
-          engineRef.current = null
-          setSeeMusicEngine(null)
-        }
+        registerPlaybackController("seemusic", null)
+        controller.dispose()
+        controllerRef.current = null
+        engineRef.current = null
+        activeNoteColorsRef.current.clear()
+        clearActiveNotes()
       }
-    }, [currentData])
+    }, [currentData, allNotes, setPlayback, addActiveNote, removeActiveNote, clearActiveNotes])
 
     // コンテナサイズの監視
     React.useEffect(() => {
@@ -437,14 +255,6 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
         return whiteIndex * whiteKeyWidth + whiteKeyWidth / 2
       }
     }, [whiteKeyWidth])
-
-    // MIDI番号からノート名を取得
-    const getNoteName = React.useCallback((midiNote: number): string => {
-      const noteNames = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
-      const octave = Math.floor(midiNote / 12) - 1
-      const noteName = noteNames[midiNote % 12]
-      return `${noteName}${octave}`
-    }, [])
 
     // パーティクルアニメーション（Canvasダイレクト制御で高パフォーマンスに描画）
     React.useEffect(() => {
@@ -659,11 +469,8 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
       const pianoY = dimensions.height - PIANO_HEIGHT
       const pianoStartX = centerX - pianoWidth / 2
 
-      // フィルター：選択されたトラックのみ、または全トラック
-      let notes = notesRef.current
-      if (selectedTrackIndex !== null) {
-        notes = notes.filter((n) => n.trackIndex === selectedTrackIndex)
-      }
+      // 表示対象のノートは事前に絞り込んである（フレームごとに配列を作らない）
+      const notes = visibleNotes
 
       // 可視範囲のノートのみ描画（パフォーマンス最適化）
       const visibleStartTick = currentTick - dimensions.height / scrollSpeed / zoom
@@ -753,7 +560,7 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
 
         // ノート名を表示（モダンなグラスモーフィズムデザイン - シンプル版）
         if (labelMetrics) {
-          const noteName = getNoteName(note.note)
+          const noteName = midiNoteToName(note.note)
           const { fontSize, padding, borderRadius: labelBorderRadius, verticalAdjust } = labelMetrics
           
           ctx.font = `600 ${fontSize}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`
@@ -830,7 +637,7 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
     }
 
       const dpr = window.devicePixelRatio || 1
-      let lastTick = -1
+      let lastTick = Number.NaN
       let lastFrameTime = performance.now()
       const frameInterval = 1000 / 60 // 60fpsで滑らかな描画（バーと音の完全同期のため）
 
@@ -846,7 +653,7 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
 
         // tick変化がない場合はスキップ（一時停止時など）
         const currentTick = currentTickRef.current
-        if (!playback.isPlaying && currentTick === lastTick) {
+        if (currentTick === lastTick) {
           rafId = requestAnimationFrame(draw)
           return
         }
@@ -878,7 +685,7 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
           cancelAnimationFrame(rafId)
         }
       }
-    }, [currentData, dimensions, zoom, noteColorMode, selectedTrackIndex, pianoWidth, whiteKeyWidth, blackKeyWidth, getNoteX, getNoteColor, scrollSpeed, showNoteNames, getNoteName])
+    }, [currentData, visibleNotes, dimensions, zoom, noteColorMode, pianoWidth, whiteKeyWidth, blackKeyWidth, getNoteX, getNoteColor, scrollSpeed, showNoteNames])
 
     // ピアノキーボード描画（最適化版 - アクティブノート変更時のみ描画）
     React.useEffect(() => {
@@ -890,17 +697,23 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
       })
       if (!ctx) return
 
+      // ビットマップの再確保はサイズが変わったときだけ（ノートごとの再描画で毎回確保しない）
       const dpr = window.devicePixelRatio || 1
-      canvas.width = pianoWidth * dpr
-      canvas.height = PIANO_HEIGHT * dpr
-      ctx.scale(dpr, dpr)
+      const targetWidth = Math.round(pianoWidth * dpr)
+      const targetHeight = Math.round(PIANO_HEIGHT * dpr)
+      if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+        canvas.width = targetWidth
+        canvas.height = targetHeight
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      ctx.clearRect(0, 0, pianoWidth, PIANO_HEIGHT)
 
       // 描画関数
       const drawPiano = () => {
         // 白鍵を先に描画（52本を等間隔で）
         WHITE_KEYS.forEach((key, idx) => {
           const x = idx * whiteKeyWidth
-          const isActive = playback.activeNotes.has(key.midiNote)
+          const isActive = activeNotes.has(key.midiNote)
 
           // アクティブノートの色情報を取得
           let noteColors: { base: string; light: string; glow: string } | null = null
@@ -965,7 +778,7 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
 
         // 黒鍵を後に描画（白鍵の間に配置）
         PIANO_KEYS.filter((k) => k.isBlack).forEach((key) => {
-          const isActive = playback.activeNotes.has(key.midiNote)
+          const isActive = activeNotes.has(key.midiNote)
 
           // アクティブノートの色情報を取得
           let noteColors: { base: string; light: string; glow: string } | null = null
@@ -1027,7 +840,7 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
       // 初回描画
       drawPiano()
 
-    }, [playback.activeNotes, pianoWidth, whiteKeyWidth, blackKeyWidth, getNoteColor, noteColorMode])
+    }, [activeNotes, pianoWidth, whiteKeyWidth, blackKeyWidth, getNoteColor, noteColorMode])
 
     return (
       <div
@@ -1037,7 +850,7 @@ export const SeeMusicPianoRoll = React.forwardRef<HTMLDivElement, SeeMusicPianoR
         {/* BPM表示（左上） */}
         {currentBPM !== null && (
           <div className="absolute top-2 left-2 z-10 pointer-events-none">
-            <div className="flex items-center gap-1.5 rounded-md bg-black/30 backdrop-blur-sm border border-white/5 px-2 py-1 shadow-sm shadow-black/20">
+            <div className="flex items-center gap-1.5 rounded-md bg-black/30 backdrop-blur-xs border border-white/5 px-2 py-1 shadow-xs shadow-black/20">
               <Gauge className="h-3 w-3 text-white/60 transition-all duration-300" />
               <div className="flex items-baseline gap-0.5">
                 <span className="text-sm font-semibold text-white/80 tabular-nums transition-all duration-300">

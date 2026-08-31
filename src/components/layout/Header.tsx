@@ -8,43 +8,52 @@ import { useMIDIStore } from "@/lib/store"
 import { exportMIDI, validateMIDI } from "@/lib/api-client"
 import { useToast } from "@/hooks/use-toast"
 import { Separator } from "@/components/ui/separator"
+import { formatBytes } from "@/lib/utils"
+
+/** ブラウザ標準のダウンロードで Blob を保存する（File System Access API 非対応時） */
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement("a")
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
 
 export const Header = React.memo(function Header() {
-  const { 
-    currentData, 
-    setExporting, 
-    setValidationReport,
-    infoPanelVisible,
-    trackListVisible,
-    toggleInfoPanel,
-    toggleTrackList
-  } = useMIDIStore()
+  const currentData = useMIDIStore((state) => state.currentData)
+  const infoPanelVisible = useMIDIStore((state) => state.infoPanelVisible)
+  const trackListVisible = useMIDIStore((state) => state.trackListVisible)
+  const toggleInfoPanel = useMIDIStore((state) => state.toggleInfoPanel)
+  const toggleTrackList = useMIDIStore((state) => state.toggleTrackList)
   const { toast } = useToast()
+  const [isExporting, setIsExporting] = React.useState(false)
 
   const handleExport = async () => {
     if (!currentData) return
 
-    setExporting(true)
+    setIsExporting(true)
     const startTime = Date.now()
-    
+
     try {
-      // デフォルトのファイル名を生成
       const originalFilename = currentData.metadata?.filename || "output.mid"
-      const defaultName = originalFilename.replace(/\.mid$/i, "-normalized.mid")
+      const defaultName = originalFilename.replace(/\.midi?$/i, "") + "-normalized.mid"
 
       const blob = await exportMIDI(currentData)
+      const trackCount = currentData.tracks?.length || 0
+      let savedName = defaultName
 
-      // File System Access APIをサポートしているか確認
-      if ('showSaveFilePicker' in window) {
+      if ("showSaveFilePicker" in window) {
         try {
-          // Finderダイアログを表示して保存先を選択
           const handle = await (window as any).showSaveFilePicker({
             suggestedName: defaultName,
             types: [
               {
-                description: 'MIDIファイル',
+                description: "MIDIファイル",
                 accept: {
-                  'audio/midi': ['.mid', '.midi'],
+                  "audio/midi": [".mid", ".midi"],
                 },
               },
             ],
@@ -53,46 +62,25 @@ export const Header = React.memo(function Header() {
           const writable = await handle.createWritable()
           await writable.write(blob)
           await writable.close()
-
-          const duration = Date.now() - startTime
-          const trackCount = currentData.tracks?.length || 0
-          const fileSize = blob.size
-
-          toast({
-            title: "エクスポート完了",
-            description: `${handle.name} (${(fileSize / 1024).toFixed(1)} KB, ${trackCount}トラック) を保存しました [${duration}ms]`,
-          })
+          savedName = handle.name
         } catch (err: any) {
-          // ユーザーがキャンセルした場合
-          if (err.name === 'AbortError') {
+          if (err?.name === "AbortError") {
             toast({
               title: "キャンセル",
               description: "保存がキャンセルされました",
             })
-          } else {
-            throw err
+            return
           }
+          throw err
         }
       } else {
-        // File System Access APIが利用できない場合は従来のダウンロード方法
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement("a")
-        a.href = url
-        a.download = defaultName
-        document.body.appendChild(a)
-        a.click()
-        document.body.removeChild(a)
-        URL.revokeObjectURL(url)
-
-        const duration = Date.now() - startTime
-        const trackCount = currentData.tracks?.length || 0
-        const fileSize = blob.size
-
-        toast({
-          title: "エクスポート完了",
-          description: `${defaultName} (${(fileSize / 1024).toFixed(1)} KB, ${trackCount}トラック) を保存しました [${duration}ms]`,
-        })
+        downloadBlob(blob, defaultName)
       }
+
+      toast({
+        title: "エクスポート完了",
+        description: `${savedName} (${formatBytes(blob.size, 1)}, ${trackCount}トラック) を保存しました [${Date.now() - startTime}ms]`,
+      })
     } catch (error) {
       toast({
         title: "エクスポート失敗",
@@ -100,7 +88,7 @@ export const Header = React.memo(function Header() {
         variant: "destructive",
       })
     } finally {
-      setExporting(false)
+      setIsExporting(false)
     }
   }
 
@@ -108,12 +96,12 @@ export const Header = React.memo(function Header() {
     if (!currentData) return
 
     try {
-      const report = await validateMIDI(currentData)
-      setValidationReport(report)
+      const result = await validateMIDI(currentData)
+      const warningCount = result.report?.warnings?.length ?? 0
 
       toast({
         title: "検証完了",
-        description: `コンプライアンススコア: ${Math.round(report.compliance_score * 100)}%`,
+        description: `コンプライアンススコア: ${Math.round(result.compliance_score * 100)}%（警告 ${warningCount}件）`,
       })
     } catch (error) {
       toast({
@@ -125,7 +113,7 @@ export const Header = React.memo(function Header() {
   }
 
   return (
-    <header className="border-b bg-card shadow-sm">
+    <header className="border-b bg-card shadow-xs">
       <div className="flex items-center justify-between h-12 px-3">
         <div className="flex items-center gap-2">
           <Music4 className="h-6 w-6 text-primary" />
@@ -137,8 +125,8 @@ export const Header = React.memo(function Header() {
 
         <nav className="flex items-center gap-1">
           {/* パネル表示切り替えボタン */}
-          <Button 
-            variant="ghost" 
+          <Button
+            variant="ghost"
             size="sm"
             aria-label={trackListVisible ? "トラックリストを非表示" : "トラックリストを表示"}
             onClick={toggleTrackList}
@@ -153,8 +141,8 @@ export const Header = React.memo(function Header() {
             )}
           </Button>
 
-          <Button 
-            variant="ghost" 
+          <Button
+            variant="ghost"
             size="sm"
             aria-label={infoPanelVisible ? "詳細情報を非表示" : "詳細情報を表示"}
             onClick={toggleInfoPanel}
@@ -171,8 +159,8 @@ export const Header = React.memo(function Header() {
 
           <Separator orientation="vertical" className="h-5 mx-1" />
 
-          <Button 
-            variant="ghost" 
+          <Button
+            variant="ghost"
             size="sm"
             aria-label="検証レポート"
             onClick={handleValidate}
@@ -182,28 +170,28 @@ export const Header = React.memo(function Header() {
             <FileText className="h-3.5 w-3.5" />
             <span className="hidden sm:inline ml-1 text-xs">レポート</span>
           </Button>
-          
-          <Button 
-            variant="ghost" 
+
+          <Button
+            variant="ghost"
             size="sm"
             aria-label="エクスポート"
             onClick={handleExport}
-            disabled={!currentData}
+            disabled={!currentData || isExporting}
             className="h-8 px-2"
           >
             <Download className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline ml-1 text-xs">エクスポート</span>
+            <span className="hidden sm:inline ml-1 text-xs">{isExporting ? "書き出し中..." : "エクスポート"}</span>
           </Button>
-          
-          <Button 
-            variant="ghost" 
+
+          <Button
+            variant="ghost"
             size="sm"
             aria-label="設定"
             className="h-8 px-2"
           >
             <Settings className="h-3.5 w-3.5" />
           </Button>
-          
+
           <ThemeToggle />
         </nav>
       </div>

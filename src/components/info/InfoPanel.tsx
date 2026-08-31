@@ -2,14 +2,14 @@
 
 import * as React from "react"
 import { Info, Music, Clock, Hash, Layers, Edit2, Check, X, Music2 } from "lucide-react"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { useMIDIStore } from "@/lib/store"
 import { Badge } from "@/components/ui/badge"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
-import { cn, formatBytes, formatKeySignature, getKeySignatureName } from "@/lib/utils"
+import { cn, formatBytes } from "@/lib/utils"
 import {
   Dialog,
   DialogContent,
@@ -18,46 +18,67 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { CircleOfFifths } from "@/components/ui/circle-of-fifths"
+import {
+  findFirstMetaEvent,
+  getBpmFromEvent,
+  getTimeSignatureFromEvent,
+  upsertTrack0MetaEvent,
+} from "@/lib/midi-events"
+import { fifthsToKey, formatKeyName, keyToCircleValue } from "@/lib/key-signature"
+import type { KeyMode, MIDIEvent, MIDIFile, NormalizationReport } from "@/types/midi"
+
+type KeySelection = { key: number; mode: KeyMode }
+
+/** 調号イベントを五度圏ダイアログの値に変換する（不明な調は C メジャー） */
+function keyEventToSelection(keyEvent: MIDIEvent | undefined): KeySelection {
+  const data = keyEvent?.data
+  const mode: KeyMode = data?.mode === "minor" ? "minor" : "major"
+  if (typeof data?.key === "string") {
+    return { key: keyToCircleValue(data.key, mode) ?? 0, mode }
+  }
+  if (typeof data?.key === "number") {
+    return { key: keyToCircleValue(fifthsToKey(data.key, mode), mode) ?? 0, mode }
+  }
+  return { key: 0, mode }
+}
 
 export const InfoPanel = React.memo(function InfoPanel() {
-  const { currentData, setCurrentData, normalizationReport } = useMIDIStore()
+  const currentData = useMIDIStore((state) => state.currentData)
+  const setCurrentData = useMIDIStore((state) => state.setCurrentData)
+  const normalizationReport = useMIDIStore((state) => state.normalizationReport)
+
   const [editingTempo, setEditingTempo] = React.useState(false)
   const [tempTempo, setTempTempo] = React.useState("120")
   const [editingTimeSignature, setEditingTimeSignature] = React.useState(false)
   const [tempTimeSignature, setTempTimeSignature] = React.useState({ numerator: 4, denominator: 4 })
   const [editingKey, setEditingKey] = React.useState(false)
-  const [tempKey, setTempKey] = React.useState<{ key: number; mode: "major" | "minor" }>({ key: 0, mode: "major" })
+  const [tempKey, setTempKey] = React.useState<KeySelection>({ key: 0, mode: "major" })
+  // ダイアログで実際にキーを選び直したときだけ保存する（開いて閉じただけで異名同音に書き換えないため）
+  const [keyDirty, setKeyDirty] = React.useState(false)
+
+  const metaTrack = currentData?.tracks?.[0]
+  const tempoEvent = findFirstMetaEvent(metaTrack, "set_tempo")
+  const tsEvent = findFirstMetaEvent(metaTrack, "time_signature")
+  const keyEvent = findFirstMetaEvent(metaTrack, "key_signature")
+
+  const currentBPM = tempoEvent ? (getBpmFromEvent(tempoEvent) ?? 120) : 120
+  const timeSignature = getTimeSignatureFromEvent(tsEvent) ?? { numerator: 4, denominator: 4 }
+  const keyMode: KeyMode = keyEvent?.data?.mode === "minor" ? "minor" : "major"
+  const keyString =
+    keyEvent?.data && (typeof keyEvent.data.key === "string" || typeof keyEvent.data.key === "number")
+      ? formatKeyName(
+          typeof keyEvent.data.key === "number" ? fifthsToKey(keyEvent.data.key, keyMode) : keyEvent.data.key,
+          keyMode
+        )
+      : null
 
   React.useEffect(() => {
-    if (currentData?.tracks?.[0]) {
-      const tempoEvent = currentData.tracks[0].events.find(
-        (e: any) => e.type === "set_tempo" || e.meta_type === "set_tempo"
-      )
-      if (tempoEvent?.data?.bpm) {
-        setTempTempo(String(tempoEvent.data.bpm))
-      }
-
-      const tsEvent = currentData.tracks[0].events.find(
-        (e: any) => e.type === "time_signature" || e.meta_type === "time_signature"
-      )
-      if (tsEvent?.data) {
-        setTempTimeSignature({
-          numerator: tsEvent.data.numerator || 4,
-          denominator: tsEvent.data.denominator || 4,
-        })
-      }
-
-      const keyEvent = currentData.tracks[0].events.find(
-        (e: any) => e.type === "key_signature" || e.meta_type === "key_signature"
-      )
-      if (keyEvent?.data) {
-        const keyValue = typeof keyEvent.data.key === 'string' 
-          ? parseKeyString(keyEvent.data.key) 
-          : (keyEvent.data.key || 0)
-        const mode = keyEvent.data.mode === "minor" ? "minor" : "major"
-        setTempKey({ key: keyValue, mode })
-      }
-    }
+    setTempTempo(String(Math.round(currentBPM * 100) / 100))
+    setTempTimeSignature(timeSignature)
+    setTempKey(keyEventToSelection(keyEvent))
+    setKeyDirty(false)
+    // 表示値はイベントから導出しているので currentData が変わったときだけ同期すればよい
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentData])
 
   if (!currentData) {
@@ -75,46 +96,21 @@ export const InfoPanel = React.memo(function InfoPanel() {
   const metadata = currentData.metadata || {}
   const tracks = currentData.tracks || []
   // 演奏トラックのみを対象とする（メタトラック（Track 0）を除外）
-  const performanceTracks = tracks.filter((_: any, idx: number) => idx !== 0)
-  const totalEvents = performanceTracks.reduce(
-    (sum: number, track: any) => sum + (track.events?.length || 0),
-    0
-  )
+  const performanceTracks = tracks.filter((_, idx) => idx !== 0)
+  const totalEvents = performanceTracks.reduce((sum, track) => sum + (track.events?.length || 0), 0)
 
-  // テンポ情報の取得
-  const tempoEvent = tracks[0]?.events?.find(
-    (e: any) => e.type === "set_tempo" || e.meta_type === "set_tempo"
-  )
-  const currentBPM = tempoEvent?.data?.bpm || 120
-
-  // 拍子情報の取得
-  const tsEvent = tracks[0]?.events?.find(
-    (e: any) => e.type === "time_signature" || e.meta_type === "time_signature"
-  )
-  const timeSignature = tsEvent?.data || { numerator: 4, denominator: 4 }
-
-  // キー情報の取得
-  const keyEvent = tracks[0]?.events?.find(
-    (e: any) => e.type === "key_signature" || e.meta_type === "key_signature"
-  )
-  const keySignature = keyEvent?.data
-  const keyString = keySignature ? getKeyString(keySignature.key, keySignature.mode) : null
+  const saveMetaEvent = (metaType: string, event: MIDIEvent) => {
+    setCurrentData(upsertTrack0MetaEvent(currentData, metaType, event))
+  }
 
   const handleTempoSave = () => {
-    if (!currentData || !tracks[0]) return
-
     const newBPM = parseFloat(tempTempo)
     if (isNaN(newBPM) || newBPM < 1 || newBPM > 999) {
       alert("テンポは 1 〜 999 の範囲で入力してください")
       return
     }
 
-    const newTracks = [...tracks]
-    const tempoEventIndex = newTracks[0].events.findIndex(
-      (e: any) => (e.type === "set_tempo" || e.meta_type === "set_tempo") && e.tick === 0
-    )
-
-    const newTempoEvent = {
+    saveMetaEvent("set_tempo", {
       tick: 0,
       delta_time: 0,
       type: "set_tempo",
@@ -123,27 +119,12 @@ export const InfoPanel = React.memo(function InfoPanel() {
         microseconds_per_quarter_note: Math.round(60000000 / newBPM),
         bpm: newBPM,
       },
-    }
-
-    if (tempoEventIndex >= 0) {
-      newTracks[0].events[tempoEventIndex] = newTempoEvent
-    } else {
-      newTracks[0].events.unshift(newTempoEvent)
-    }
-
-    setCurrentData({ ...currentData, tracks: newTracks })
+    })
     setEditingTempo(false)
   }
 
   const handleTimeSignatureSave = () => {
-    if (!currentData || !tracks[0]) return
-
-    const newTracks = [...tracks]
-    const tsEventIndex = newTracks[0].events.findIndex(
-      (e: any) => (e.type === "time_signature" || e.meta_type === "time_signature") && e.tick === 0
-    )
-
-    const newTSEvent = {
+    saveMetaEvent("time_signature", {
       tick: 0,
       delta_time: 0,
       type: "time_signature",
@@ -154,49 +135,30 @@ export const InfoPanel = React.memo(function InfoPanel() {
         clocks_per_click: 24,
         notated_32nd_notes_per_beat: 8,
       },
-    }
-
-    if (tsEventIndex >= 0) {
-      newTracks[0].events[tsEventIndex] = newTSEvent
-    } else {
-      newTracks[0].events.unshift(newTSEvent)
-    }
-
-    setCurrentData({ ...currentData, tracks: newTracks })
+    })
     setEditingTimeSignature(false)
   }
 
   const handleKeySave = () => {
-    if (!currentData || !tracks[0]) return
-
-    const newTracks = [...tracks]
-    const keyEventIndex = newTracks[0].events.findIndex(
-      (e: any) => (e.type === "key_signature" || e.meta_type === "key_signature") && e.tick === 0
-    )
-
-    // getKeyStringFromValueは"C"や"Am"の形式を返すので、調名のみを抽出
-    const keyString = getKeyStringFromValue(tempKey.key, tempKey.mode)
-    const keyName = keyString.endsWith("m") ? keyString.slice(0, -1) : keyString
-    
-    const newKeyEvent = {
-      tick: 0,
-      delta_time: 0,
-      type: "key_signature",
-      meta_type: "key_signature",
-      data: {
-        key: keyName,        // 調名のみ（例: "C", "A", "F#"）
-        mode: tempKey.mode,  // "major" or "minor"
-      },
+    if (keyDirty) {
+      saveMetaEvent("key_signature", {
+        tick: 0,
+        delta_time: 0,
+        type: "key_signature",
+        meta_type: "key_signature",
+        data: {
+          key: fifthsToKey(tempKey.key, tempKey.mode), // 主音のみ（例: "C", "A", "F#"）
+          mode: tempKey.mode,
+        },
+      })
     }
-
-    if (keyEventIndex >= 0) {
-      newTracks[0].events[keyEventIndex] = newKeyEvent
-    } else {
-      newTracks[0].events.unshift(newKeyEvent)
-    }
-
-    setCurrentData({ ...currentData, tracks: newTracks })
     setEditingKey(false)
+  }
+
+  const handleKeyCancel = () => {
+    setEditingKey(false)
+    setTempKey(keyEventToSelection(keyEvent))
+    setKeyDirty(false)
   }
 
   return (
@@ -288,7 +250,7 @@ export const InfoPanel = React.memo(function InfoPanel() {
           {!editingTempo ? (
             <div className="flex items-center justify-between">
               <div>
-                <div className="text-2xl font-bold text-primary">{currentBPM}</div>
+                <div className="text-2xl font-bold text-primary">{Math.round(currentBPM * 100) / 100}</div>
                 <div className="text-[10px] text-muted-foreground">BPM</div>
               </div>
               <Button
@@ -416,10 +378,7 @@ export const InfoPanel = React.memo(function InfoPanel() {
                   variant="outline"
                   onClick={() => {
                     setEditingTimeSignature(false)
-                    setTempTimeSignature({
-                      numerator: timeSignature.numerator,
-                      denominator: timeSignature.denominator,
-                    })
+                    setTempTimeSignature(timeSignature)
                   }}
                   className="flex-1 h-7 text-xs"
                 >
@@ -448,7 +407,7 @@ export const InfoPanel = React.memo(function InfoPanel() {
               </div>
               {keyString && (
                 <div className="text-[10px] text-muted-foreground">
-                  {keySignature.mode === "minor" ? "マイナー" : "メジャー"}
+                  {keyMode === "minor" ? "マイナー" : "メジャー"}
                 </div>
               )}
             </div>
@@ -466,27 +425,20 @@ export const InfoPanel = React.memo(function InfoPanel() {
       </Card>
 
       {/* キー編集ダイアログ */}
-      <Dialog open={editingKey} onOpenChange={setEditingKey}>
+      <Dialog open={editingKey} onOpenChange={(open) => (open ? setEditingKey(true) : handleKeyCancel())}>
         <DialogContent className="max-w-[500px]">
           <DialogHeader>
             <DialogTitle>調号（キー）の編集</DialogTitle>
           </DialogHeader>
-          <CircleOfFifths value={tempKey} onChange={setTempKey} />
+          <CircleOfFifths
+            value={tempKey}
+            onChange={(value) => {
+              setTempKey(value)
+              setKeyDirty(true)
+            }}
+          />
           <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setEditingKey(false)
-                // 元の値に戻す
-                if (keyEvent?.data) {
-                  const keyValue = typeof keyEvent.data.key === 'string' 
-                    ? parseKeyString(keyEvent.data.key) 
-                    : (keyEvent.data.key || 0)
-                  const mode = keyEvent.data.mode === "minor" ? "minor" : "major"
-                  setTempKey({ key: keyValue, mode })
-                }
-              }}
-            >
+            <Button variant="outline" onClick={handleKeyCancel}>
               <X className="h-4 w-4 mr-2" />
               キャンセル
             </Button>
@@ -501,75 +453,13 @@ export const InfoPanel = React.memo(function InfoPanel() {
   )
 })
 
-// キー値から文字列に変換するヘルパー関数
-function getKeyStringFromValue(keyValue: number, mode: "major" | "minor"): string {
-  const keys = [
-    { value: 0, major: "C", minor: "Am" },
-    { value: 1, major: "G", minor: "Em" },
-    { value: 2, major: "D", minor: "Bm" },
-    { value: 3, major: "A", minor: "F#m" },
-    { value: 4, major: "E", minor: "C#m" },
-    { value: 5, major: "B", minor: "G#m" },
-    { value: 6, major: "F#/Gb", minor: "D#m/Ebm" },
-    { value: -5, major: "Db", minor: "Bbm" },
-    { value: -4, major: "Ab", minor: "Fm" },
-    { value: -3, major: "Eb", minor: "Cm" },
-    { value: -2, major: "Bb", minor: "Gm" },
-    { value: -1, major: "F", minor: "Dm" },
-  ]
-  
-  const key = keys.find((k) => k.value === keyValue)
-  if (!key) return mode === "major" ? "C" : "Am"
-  return mode === "major" ? key.major : key.minor
-}
-
-// 文字列からキー値に変換するヘルパー関数
-function parseKeyString(keyStr: string): number {
-  const keyMap: Record<string, number> = {
-    "C": 0, "Am": 0,
-    "G": 1, "Em": 1,
-    "D": 2, "Bm": 2,
-    "A": 3, "F#m": 3, "Fsm": 3,
-    "E": 4, "C#m": 4, "Csm": 4,
-    "B": 5, "G#m": 5, "Gsm": 5,
-    "F#": 6, "Fs": 6, "Gb": 6, "F#/Gb": 6,
-    "D#m": 6, "Dsm": 6, "Ebm": 6, "Efm": 6, "D#m/Ebm": 6,
-    "Db": -5, "Cs": -5, "C#": -5, "Bbm": -5, "Bfm": -5,
-    "Ab": -4, "Fm": -4,
-    "Eb": -3, "Cm": -3,
-    "Bb": -2, "Bf": -2, "Gm": -2,
-    "F": -1, "Dm": -1,
-  }
-  return keyMap[keyStr] || 0
-}
-
-// キーデータから表示文字列を取得
-function getKeyString(key: any, mode: string): string {
-  // keyは常に調名のみの文字列であるべき（例: "C", "B", "F#"）
-  // modeは "major" or "minor"
-  if (typeof key === 'string') {
-    return formatKeySignature(key, mode)
-  }
-  
-  // 数値の場合は古いロジックを使用（後方互換性のため）
-  // getKeyStringFromValueは "C" or "Am" の形式を返す
-  const keyStr = getKeyStringFromValue(key, mode === "minor" ? "minor" : "major")
-  
-  // "Am"のような形式から調名とモードを抽出
-  const isMinor = keyStr.endsWith("m")
-  const keyName = isMinor ? keyStr.slice(0, -1) : keyStr
-  const actualMode = isMinor ? "minor" : "major"
-  
-  return formatKeySignature(keyName, actualMode)
-}
-
-const NormalizationDetails = React.memo(function NormalizationDetails({ report }: { report: any }) {
+const NormalizationDetails = React.memo(function NormalizationDetails({ report }: { report: NormalizationReport }) {
   const [expanded, setExpanded] = React.useState(false)
 
-  const modifications = report.report?.modifications || report.modifications || []
+  const modifications = report.modifications || []
 
   // ルールごとにグループ化
-  const ruleGroups = modifications.reduce((acc: any, mod: any) => {
+  const ruleGroups = modifications.reduce<Record<string, typeof modifications>>((acc, mod) => {
     const rule = mod.rule || "その他"
     if (!acc[rule]) {
       acc[rule] = []
@@ -578,7 +468,7 @@ const NormalizationDetails = React.memo(function NormalizationDetails({ report }
     return acc
   }, {})
 
-  const ruleList = Object.entries(ruleGroups).map(([rule, mods]: [string, any]) => ({
+  const ruleList = Object.entries(ruleGroups).map(([rule, mods]) => ({
     rule,
     count: mods.length,
     severity: mods[0]?.severity || "info",
@@ -616,7 +506,7 @@ const NormalizationDetails = React.memo(function NormalizationDetails({ report }
                 <div className="flex items-center gap-2 min-w-0 flex-1">
                   <div
                     className={cn(
-                      "w-2 h-2 rounded-full flex-shrink-0",
+                      "w-2 h-2 rounded-full shrink-0",
                       severity === "critical" && "bg-red-500",
                       severity === "repair" && "bg-green-500",
                       severity === "info" && "bg-blue-500"
@@ -624,7 +514,7 @@ const NormalizationDetails = React.memo(function NormalizationDetails({ report }
                   />
                   <span className="truncate">{rule}</span>
                 </div>
-                <Badge variant="outline" className="text-[10px] px-1.5 py-0 flex-shrink-0 ml-2">
+                <Badge variant="outline" className="text-[10px] px-1.5 py-0 shrink-0 ml-2">
                   {count}件
                 </Badge>
               </div>

@@ -1,139 +1,112 @@
 /**
  * MIDI Data Types - 構造化JSON表現
+ *
+ * バックエンド（backend/services/parser.py, backend/models.py）が返す
+ * snake_case のワイヤ形式をそのまま表す。フロント側で camelCase へ変換はしない。
  */
 
 export interface MIDIFile {
   format: 0 | 1 | 2
-  division: number // PPQN (ticks per quarter note) or SMPTE
+  division: number // PPQN (ticks per quarter note)
   tracks: MIDITrack[]
   metadata: MIDIMetadata
 }
 
 export interface MIDIMetadata {
   filename?: string
-  fileSize?: number
-  parsedAt?: string
-  isNormalized: boolean
-  formatVersion?: string
+  file_size?: number
+  parsed_at?: string
+  is_normalized?: boolean
+  format_version?: string
 }
 
 export interface MIDITrack {
+  /** トラックの識別子。配列位置とは独立で、削除・並び替えをしても変わらない */
   index: number
-  name?: string
+  name?: string | null
   events: MIDIEvent[]
-  channelMask: number // ビットマスク: どのチャンネルが使われているか
-  instrumentName?: string
-  programNumber?: number
-  bankMSB?: number
-  bankLSB?: number
-}
-
-export type MIDIEvent =
-  | NoteOnEvent
-  | NoteOffEvent
-  | ControlChangeEvent
-  | ProgramChangeEvent
-  | PitchBendEvent
-  | MetaEvent
-  | SysExEvent
-
-export interface BaseEvent {
-  tick: number
-  deltaTime: number
-}
-
-export interface NoteOnEvent extends BaseEvent {
-  type: "note_on"
-  channel: number
-  note: number
-  velocity: number
-}
-
-export interface NoteOffEvent extends BaseEvent {
-  type: "note_off"
-  channel: number
-  note: number
-  velocity: number
-}
-
-export interface ControlChangeEvent extends BaseEvent {
-  type: "control_change"
-  channel: number
-  controller: number
-  value: number
-}
-
-export interface ProgramChangeEvent extends BaseEvent {
-  type: "program_change"
-  channel: number
-  program: number
-}
-
-export interface PitchBendEvent extends BaseEvent {
-  type: "pitch_bend"
-  channel: number
-  value: number // -8192 to 8191
-}
-
-export interface MetaEvent extends BaseEvent {
-  type: "meta"
-  metaType: MetaEventType
-  data: any
+  channel_mask: number // ビットマスク: どのチャンネルが使われているか
+  instrument_name?: string | null
+  program_number?: number | null
+  bank_msb?: number | null
+  bank_lsb?: number | null
 }
 
 export type MetaEventType =
-  | "tempo"
+  | "set_tempo"
   | "time_signature"
   | "key_signature"
   | "text"
   | "copyright"
   | "track_name"
   | "instrument_name"
-  | "lyric"
+  | "lyrics"
   | "marker"
   | "cue_point"
+  | "device_name"
+  | "channel_prefix"
+  | "midi_port"
   | "end_of_track"
-  | "set_tempo"
   | "smpte_offset"
   | "sequence_number"
+  | "sequencer_specific"
 
-export interface SysExEvent extends BaseEvent {
-  type: "sysex"
-  data: Uint8Array
+export type ChannelEventType =
+  | "note_on"
+  | "note_off"
+  | "control_change"
+  | "program_change"
+  | "pitchwheel"
+  | "aftertouch"
+  | "polytouch"
+
+/**
+ * `type` には mido のメッセージ型名が入る（メタイベントはメタ名そのもの）。
+ * メタイベントは `meta_type` にも同じ名前が入る。
+ */
+export interface MIDIEvent {
+  tick: number
+  delta_time: number
+  type: ChannelEventType | MetaEventType | "sysex" | (string & {})
+  channel?: number
+  note?: number
+  velocity?: number
+  controller?: number
+  value?: number
+  program?: number
+  meta_type?: MetaEventType | (string & {})
+  data?: Record<string, any>
 }
 
-export interface TempoEvent extends MetaEvent {
-  metaType: "tempo"
-  data: {
-    microsecondsPerQuarterNote: number
-    bpm: number
-  }
+export type KeyMode = "major" | "minor"
+
+export interface TempoEventData {
+  microseconds_per_quarter_note?: number
+  bpm?: number
 }
 
-export interface TimeSignatureEvent extends MetaEvent {
-  metaType: "time_signature"
-  data: {
-    numerator: number
-    denominator: number
-    clocksPerClick: number
-    notesPerQuarter: number
-  }
+export interface TimeSignature {
+  numerator: number
+  denominator: number
 }
 
-export interface KeySignatureEvent extends MetaEvent {
-  metaType: "key_signature"
-  data: {
-    key: number // -7 to 7 (flats to sharps)
-    scale: 0 | 1 // 0 = major, 1 = minor
-  }
+export interface TimeSignatureEventData extends TimeSignature {
+  clocks_per_click?: number
+  notated_32nd_notes_per_beat?: number
+}
+
+export interface KeySignatureEventData {
+  /** 主音のみ（"C", "F#", "Bb" など。マイナーでも "m" は付けない） */
+  key: string
+  mode: KeyMode
 }
 
 /**
- * 正規化レポート
+ * 正規化レポート（backend/models.py の NormalizationReport と同形）
  */
 export interface NormalizationReport {
   timestamp: string
-  originalFile: string
+  original_file: string
   modifications: Modification[]
   warnings: Warning[]
   recommendations: Recommendation[]
@@ -170,16 +143,22 @@ export interface Recommendation {
 }
 
 export interface Statistics {
-  totalTracks: number
-  totalEvents: number
+  total_tracks: number
+  total_events: number
   duration: number // in ticks
-  durationSeconds?: number
-  eventsByType: Record<string, number>
-  channelUsage: number[] // 16 elements for each MIDI channel
+  duration_seconds?: number | null
+  events_by_type: Record<string, number>
+  channel_usage: number[] // 16 elements for each MIDI channel
+}
+
+export interface ValidationResult {
+  is_valid: boolean
+  report: NormalizationReport
+  compliance_score: number // 0.0 to 1.0
 }
 
 /**
- * 正規化設定
+ * 正規化設定（リクエストは camelCase で送り、バックエンド側でエイリアス解決される）
  */
 export interface NormalizationOptions {
   convertToFormat1: boolean
@@ -192,6 +171,8 @@ export interface NormalizationOptions {
   addMissingTimeSignature: boolean
   removeRedundantEvents: boolean
   fixInvalidDeltas: boolean
+  /** 最初のノートが tick 0 に来るよう全体を前倒しする（演奏タイミングを変える破壊的処理なので既定は無効） */
+  alignToFirstBeat: boolean
   targetPPQN?: number // undefined = keep original
 }
 
@@ -206,5 +187,6 @@ export const DEFAULT_NORMALIZATION_OPTIONS: NormalizationOptions = {
   addMissingTimeSignature: true,
   removeRedundantEvents: true,
   fixInvalidDeltas: true,
+  alignToFirstBeat: false,
   targetPPQN: undefined,
 }

@@ -68,7 +68,7 @@ export function MetaTrackMergeDialog({
               className={cn(
                 "flex items-start gap-2 sm:gap-3 p-3 sm:p-4 border-2 rounded-lg cursor-pointer transition-all hover:bg-accent/50 active:scale-98",
                 selectedOption === "existing"
-                  ? "border-primary bg-primary/5 shadow-sm"
+                  ? "border-primary bg-primary/5 shadow-xs"
                   : "border-muted hover:border-primary/50"
               )}
               role="button"
@@ -81,7 +81,7 @@ export function MetaTrackMergeDialog({
                 }
               }}
             >
-              <div className="flex-shrink-0 mt-0.5">
+              <div className="shrink-0 mt-0.5">
                 <div
                   className={cn(
                     "w-4 h-4 sm:w-5 sm:h-5 rounded-full border-2 flex items-center justify-center transition-all",
@@ -97,7 +97,7 @@ export function MetaTrackMergeDialog({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5 sm:gap-2 mb-1">
-                  <FileMusic className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-primary flex-shrink-0" />
+                  <FileMusic className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-primary shrink-0" />
                   <h4 className="font-semibold text-xs sm:text-sm">既存のメタトラックを使用</h4>
                 </div>
                 <p className="text-[10px] sm:text-xs text-muted-foreground leading-relaxed">
@@ -112,7 +112,7 @@ export function MetaTrackMergeDialog({
               className={cn(
                 "flex items-start gap-2 sm:gap-3 p-3 sm:p-4 border-2 rounded-lg cursor-pointer transition-all hover:bg-accent/50 active:scale-98",
                 selectedOption === "new"
-                  ? "border-primary bg-primary/5 shadow-sm"
+                  ? "border-primary bg-primary/5 shadow-xs"
                   : "border-muted hover:border-primary/50"
               )}
               role="button"
@@ -125,7 +125,7 @@ export function MetaTrackMergeDialog({
                 }
               }}
             >
-              <div className="flex-shrink-0 mt-0.5">
+              <div className="shrink-0 mt-0.5">
                 <div
                   className={cn(
                     "w-4 h-4 sm:w-5 sm:h-5 rounded-full border-2 flex items-center justify-center transition-all",
@@ -141,7 +141,7 @@ export function MetaTrackMergeDialog({
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5 sm:gap-2 mb-1">
-                  <FilePlus className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-primary flex-shrink-0" />
+                  <FilePlus className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-primary shrink-0" />
                   <h4 className="font-semibold text-xs sm:text-sm">新しいメタトラックを使用</h4>
                 </div>
                 <p className="text-[10px] sm:text-xs text-muted-foreground leading-relaxed">
@@ -161,7 +161,7 @@ export function MetaTrackMergeDialog({
 
           {/* 注意事項 */}
           <div className="flex items-start gap-2 p-2.5 sm:p-3 rounded-md bg-blue-500/10 border border-blue-500/20">
-            <AlertCircle className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-blue-500 flex-shrink-0 mt-0.5" />
+            <AlertCircle className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-blue-500 shrink-0 mt-0.5" />
             <div className="flex-1 min-w-0">
               <p className="text-[10px] sm:text-xs text-blue-700 dark:text-blue-400 leading-relaxed">
                 <strong>ヒント:</strong>{" "}

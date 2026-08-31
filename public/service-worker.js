@@ -1,4 +1,7 @@
 // Service Worker for PWA support
+//
+// 注意: このワーカーはまだアプリから登録されていない（オフライン対応を有効にする場合は
+// navigator.serviceWorker.register('/service-worker.js') を呼ぶこと）。
 const CACHE_NAME = 'midi-player-v0.1.0'
 const urlsToCache = [
   '/',
@@ -29,52 +32,42 @@ self.addEventListener('activate', (event) => {
   )
 })
 
-// Fetch event - serve from cache, fallback to network
+// ネットワーク優先・失敗時にキャッシュへフォールバック
+// （キャッシュ優先だとデプロイ後も古いページを返し続けてしまう）
+async function networkFirst(request) {
+  try {
+    const response = await fetch(request)
+    if (response && response.status === 200 && response.type === 'basic') {
+      const cache = await caches.open(CACHE_NAME)
+      cache.put(request, response.clone())
+    }
+    return response
+  } catch (error) {
+    const cached = await caches.match(request)
+    if (cached) {
+      return cached
+    }
+    if (request.mode === 'navigate') {
+      const fallback = await caches.match('/')
+      if (fallback) {
+        return fallback
+      }
+    }
+    throw error
+  }
+}
+
 self.addEventListener('fetch', (event) => {
-  // Skip non-GET requests
   if (event.request.method !== 'GET') {
     return
   }
 
-  // Skip API requests (let them go to network)
-  if (event.request.url.includes('/api/') || event.request.url.includes('localhost:8000')) {
+  // 別オリジン（API サーバなど）はキャッシュせずそのままネットワークへ。
+  // ホスト名やポートを決め打ちしないので API の配置が変わっても壊れない。
+  const url = new URL(event.request.url)
+  if (url.origin !== self.location.origin) {
     return
   }
 
-  event.respondWith(
-    caches.match(event.request)
-      .then((response) => {
-        // Return cached response if found
-        if (response) {
-          return response
-        }
-
-        // Otherwise fetch from network
-        return fetch(event.request)
-          .then((response) => {
-            // Don't cache non-successful responses
-            if (!response || response.status !== 200 || response.type === 'error') {
-              return response
-            }
-
-            // Clone the response
-            const responseToCache = response.clone()
-
-            // Cache the fetched response
-            caches.open(CACHE_NAME)
-              .then((cache) => {
-                cache.put(event.request, responseToCache)
-              })
-
-            return response
-          })
-      })
-      .catch(() => {
-        // Return a fallback page for offline navigation requests
-        if (event.request.mode === 'navigate') {
-          return caches.match('/')
-        }
-      })
-  )
+  event.respondWith(networkFirst(event.request))
 })
-

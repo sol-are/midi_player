@@ -1,7 +1,12 @@
+// API サーバのオリジンは NEXT_PUBLIC_API_URL から導出する（api-client.ts と同じ既定値）
+const apiOrigin = new URL(process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8100').origin
+
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
   
+  agentRules: false,
+
   turbopack: {},
 
   // PWA対応のためのヘッダー設定
@@ -18,7 +23,7 @@ const nextConfig = {
               "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data: blob:",
               "font-src 'self' data:",
-              "connect-src 'self' http://localhost:8000",
+              `connect-src 'self' ${apiOrigin}`,
               "worker-src 'self' blob:",
               "media-src 'self' blob:"
             ].join('; ')

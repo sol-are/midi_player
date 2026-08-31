@@ -1,5 +1,6 @@
 import { type ClassValue, clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
+import { formatKeyName, getKeyFullName } from "@/lib/key-signature"
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -7,10 +8,11 @@ export function cn(...inputs: ClassValue[]) {
 
 /**
  * MIDI note number to note name conversion
+ * 科学的ピッチ表記（中央ド = MIDI 60 = C4、88鍵は A0〜C8）
  */
 export function midiNoteToName(noteNumber: number): string {
-  const notes = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
-  const octave = Math.floor(noteNumber / 12) - 2
+  const notes = ["C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B"]
+  const octave = Math.floor(noteNumber / 12) - 1
   const noteName = notes[noteNumber % 12]
   return `${noteName}${octave}`
 }
@@ -95,24 +97,7 @@ export function throttle<T extends (...args: any[]) => any>(
  */
 export function formatKeySignature(key: string, mode: string): string {
   if (!key) return "C"
-  
-  // keyから既に付いている可能性のある"m"を除去（念のため）
-  let cleanKey = key
-  if (cleanKey.endsWith("m") && cleanKey.length > 1) {
-    cleanKey = cleanKey.slice(0, -1)
-  }
-  
-  // 音楽記号に変換（♯と♭）
-  let formattedKey = cleanKey
-    .replace(/#/g, "♯")
-    .replace(/b/g, "♭")
-  
-  // マイナーキーにはmを付ける
-  if (mode === "minor") {
-    formattedKey += "m"
-  }
-  
-  return formattedKey
+  return formatKeyName(key, mode === "minor" ? "minor" : "major")
 }
 
 /**
@@ -122,16 +107,5 @@ export function formatKeySignature(key: string, mode: string): string {
  * @returns Full name (e.g., "C Major", "F♯ Minor", "B Minor")
  */
 export function getKeySignatureName(key: string, mode: string): string {
-  // keyから既に付いている可能性のある"m"を除去（念のため）
-  let cleanKey = key
-  if (cleanKey.endsWith("m") && cleanKey.length > 1) {
-    cleanKey = cleanKey.slice(0, -1)
-  }
-  
-  const formattedKey = cleanKey
-    .replace(/#/g, "♯")
-    .replace(/b/g, "♭")
-  
-  const modeName = mode === "minor" ? "Minor" : "Major"
-  return `${formattedKey} ${modeName}`
+  return getKeyFullName(key, mode === "minor" ? "minor" : "major")
 }

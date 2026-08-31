@@ -42,9 +42,6 @@ export function Workspace() {
 
   return (
     <div className="flex flex-col h-full">
-      {/* セッションタブ - 非表示 */}
-      {/* <SessionTabs /> */}
-
       <div className="flex flex-1 overflow-hidden">
         {/* 左パネル: 演奏トラックリスト */}
         {trackListVisible && (

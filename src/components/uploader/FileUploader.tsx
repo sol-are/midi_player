@@ -4,7 +4,8 @@ import * as React from "react"
 import { useDropzone, type FileRejection } from "react-dropzone"
 import { Upload, FileMusic, AlertCircle } from "lucide-react"
 import { Card, CardContent } from "@/components/ui/card"
-import { cn, formatBytes } from "@/lib/utils"
+import { cn } from "@/lib/utils"
+import { describeFileRejections, MAX_UPLOAD_SIZE_BYTES, MIDI_ACCEPT } from "@/lib/upload"
 
 interface FileUploaderProps {
   onFileSelect?: (files: File[]) => void
@@ -15,23 +16,11 @@ export function FileUploader({ onFileSelect }: FileUploaderProps) {
 
   const onDrop = React.useCallback(
     (acceptedFiles: File[], rejectedFiles: FileRejection[]) => {
-      setError(null)
-
-      if (rejectedFiles.length > 0) {
-        setError("MIDIファイル (.mid, .midi) のみアップロード可能です")
-        return
-      }
+      // 拒否されたファイルがあっても、受理されたファイルはそのまま読み込む
+      setError(describeFileRejections(rejectedFiles))
 
       if (acceptedFiles.length > 0) {
         onFileSelect?.(acceptedFiles)
-        console.log(
-          "Accepted files:",
-          acceptedFiles.map((f) => ({
-            name: f.name,
-            size: formatBytes(f.size),
-            type: f.type,
-          }))
-        )
       }
     },
     [onFileSelect]
@@ -39,12 +28,9 @@ export function FileUploader({ onFileSelect }: FileUploaderProps) {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: {
-      "audio/midi": [".mid", ".midi"],
-      "audio/x-midi": [".mid", ".midi"],
-    },
+    accept: MIDI_ACCEPT,
     multiple: true,
-    maxSize: 50 * 1024 * 1024, // 50MB
+    maxSize: MAX_UPLOAD_SIZE_BYTES,
   })
 
   const rootProps = getRootProps({
@@ -65,7 +51,7 @@ export function FileUploader({ onFileSelect }: FileUploaderProps) {
       )}
     >
       <CardContent className="p-12">
-        <div {...rootProps} className="flex flex-col items-center justify-center gap-4 text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-primary rounded-lg">
+        <div {...rootProps} className="flex flex-col items-center justify-center gap-4 text-center focus:outline-hidden focus-visible:ring-2 focus-visible:ring-primary rounded-lg">
           <input {...getInputProps()} aria-label="MIDIファイルを選択" />
 
           <div className="rounded-full bg-primary/10 p-6">
@@ -88,11 +74,11 @@ export function FileUploader({ onFileSelect }: FileUploaderProps) {
             </p>
           </div>
 
-          <div aria-live="polite" className="min-h-[1.5rem]">
+          <div aria-live="polite" className="min-h-6">
             {error && (
               <div className="flex items-center gap-2 text-destructive bg-destructive/10 px-4 py-2 rounded-md">
-                <AlertCircle className="h-4 w-4" />
-                <span className="text-sm">{error}</span>
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span className="text-sm whitespace-pre-line text-left">{error}</span>
               </div>
             )}
           </div>

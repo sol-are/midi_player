@@ -3,7 +3,18 @@
 import * as React from "react"
 import { Clock, Music2, Key, Bookmark, Activity } from "lucide-react"
 import { useMIDIStore } from "@/lib/store"
-import { cn, formatKeySignature, getKeySignatureName } from "@/lib/utils"
+import { cn } from "@/lib/utils"
+import {
+  getBpmFromEvent,
+  getTimeSignatureFromEvent,
+  getTrackByIndex,
+  isMetaEvent,
+  pairNoteEvents,
+  type NoteEvent,
+} from "@/lib/midi-events"
+import { formatKeyName } from "@/lib/key-signature"
+import { drawTimelineGrid, getNoteColor, useTimelineGeometry, type TimelineGeometry } from "@/lib/piano-roll-geometry"
+import type { MIDIEvent } from "@/types/midi"
 
 interface ViewerPanelProps {
   className?: string
@@ -14,7 +25,7 @@ interface ViewerPanelProps {
 
 type ViewerTab = "tempo" | "time_signature" | "velocity" | "key_signature" | "marker"
 
-const TABS: Array<{ id: ViewerTab; label: string; icon: React.ComponentType<any> }> = [
+const TABS: Array<{ id: ViewerTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: "tempo", label: "テンポ", icon: Clock },
   { id: "time_signature", label: "拍子", icon: Music2 },
   { id: "velocity", label: "ベロシティ", icon: Activity },
@@ -22,311 +33,115 @@ const TABS: Array<{ id: ViewerTab; label: string; icon: React.ComponentType<any>
   { id: "marker", label: "マーカー", icon: Bookmark },
 ]
 
-const TICK_WIDTH = 0.05 // ピクセル/tick（PianoRollと同じ）
 const VIEWER_HEIGHT = 120 // ビュアーの高さ
-const INTRO_MEASURES = 3 // 冒頭の休符小節数（PianoRollと同じ）
+const LABEL_FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 
-export const ViewerPanel = React.forwardRef<HTMLDivElement, ViewerPanelProps>(
-  function ViewerPanel(
-    { className, scrollLeft = 0, pianoKeyWidth = 64, onScroll },
-    ref
-  ) {
-    const { currentData, selectedTrackIndex, zoom, quantizeValue, quantizeTriplet, gridVisible } = useMIDIStore()
-    const canvasRef = React.useRef<HTMLCanvasElement>(null)
-    const scrollRef = React.useRef<HTMLDivElement>(null)
-    
-    // 外部refと内部refを結合
-    React.useImperativeHandle(ref, () => scrollRef.current as HTMLDivElement)
+/** メタイベントのレーン（テンポ・拍子・調号・マーカー）は値と色だけが違うので表で持つ */
+interface MetaLane {
+  metaType: string
+  stroke: string
+  textFill: string
+  axisLabel: string
+  font: string
+  align: CanvasTextAlign
+  /** ラベルの背景を敷く（調号のように短い文字の視認性を上げる） */
+  withBackground?: boolean
+  format: (event: MIDIEvent) => string
+}
+
+const META_LANES: Record<Exclude<ViewerTab, "velocity">, MetaLane> = {
+  tempo: {
+    metaType: "set_tempo",
+    stroke: "#3b82f6",
+    textFill: "#60a5fa",
+    axisLabel: "BPM",
+    font: `600 11px ${LABEL_FONT}`,
+    align: "center",
+    format: (event) => `${Math.round(getBpmFromEvent(event) ?? 120)}`,
+  },
+  time_signature: {
+    metaType: "time_signature",
+    stroke: "#10b981",
+    textFill: "#34d399",
+    axisLabel: "拍子",
+    font: `600 11px ${LABEL_FONT}`,
+    align: "center",
+    format: (event) => {
+      const signature = getTimeSignatureFromEvent(event)
+      return signature ? `${signature.numerator}/${signature.denominator}` : "4/4"
+    },
+  },
+  key_signature: {
+    metaType: "key_signature",
+    stroke: "#a855f7",
+    textFill: "#a855f7",
+    axisLabel: "調号",
+    font: `600 12px ${LABEL_FONT}`,
+    align: "center",
+    withBackground: true,
+    format: (event) => formatKeyName(event.data?.key ?? "C", event.data?.mode === "minor" ? "minor" : "major"),
+  },
+  marker: {
+    metaType: "marker",
+    stroke: "#f97316",
+    textFill: "#fb923c",
+    axisLabel: "マーカー",
+    font: `600 10px ${LABEL_FONT}`,
+    align: "left",
+    format: (event) => {
+      const text: string = event.data?.text || event.data?.name || "Marker"
+      return text.length > 10 ? `${text.substring(0, 10)}...` : text
+    },
+  },
+}
+
+export const ViewerPanel = React.forwardRef<HTMLDivElement, ViewerPanelProps>(function ViewerPanel(
+  { className, scrollLeft = 0, pianoKeyWidth = 64, onScroll },
+  ref
+) {
+  const currentData = useMIDIStore((state) => state.currentData)
+  const selectedTrackIndex = useMIDIStore((state) => state.selectedTrackIndex)
+  const zoom = useMIDIStore((state) => state.zoom)
+  const quantizeValue = useMIDIStore((state) => state.quantizeValue)
+  const quantizeTriplet = useMIDIStore((state) => state.quantizeTriplet)
+  const gridVisible = useMIDIStore((state) => state.gridVisible)
+
+  const canvasRef = React.useRef<HTMLCanvasElement>(null)
+  const scrollRef = React.useRef<HTMLDivElement>(null)
+  React.useImperativeHandle(ref, () => scrollRef.current as HTMLDivElement)
+
   const [activeTab, setActiveTab] = React.useState<ViewerTab>("velocity")
   const [dimensions, setDimensions] = React.useState({ width: 0 })
+  const [viewStart, setViewStart] = React.useState(0)
 
-  // 外部からのスクロール位置を反映
+  const geometry = useTimelineGeometry(currentData, zoom)
+  const viewportWidth = Math.max(dimensions.width - pianoKeyWidth, 0)
+
+  const selectedTrack = React.useMemo(
+    () => getTrackByIndex(currentData, selectedTrackIndex),
+    [currentData, selectedTrackIndex]
+  )
+  const notes = React.useMemo(
+    () => (selectedTrack ? pairNoteEvents(selectedTrack.events, selectedTrack.index) : []),
+    [selectedTrack]
+  )
+
+  // 外部（ピアノロール）からのスクロール位置を反映
   React.useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollLeft = scrollLeft
+    const element = scrollRef.current
+    if (element && Math.abs(element.scrollLeft - scrollLeft) > 1) {
+      element.scrollLeft = scrollLeft
     }
   }, [scrollLeft])
 
-  // スクロールイベントハンドラー
   const handleScroll = React.useCallback(
     (e: React.UIEvent<HTMLDivElement>) => {
       const target = e.currentTarget
+      setViewStart(target.scrollLeft)
       onScroll?.(target.scrollLeft)
     },
     [onScroll]
   )
-
-  // 最大tick計算（PianoRollと同じロジック）
-  const maxTick = React.useMemo(() => {
-    if (!currentData?.tracks) return 1000
-    const allTicks = currentData.tracks.flatMap((t: any) => t.events.map((e: any) => e.tick))
-    const actualMaxTick = Math.max(...allTicks, 1000)
-    const extraTicks = 480 * 4 * 2 // 2小節分の余裕
-    return actualMaxTick + extraTicks
-  }, [currentData])
-
-  // 拍子記号とPPQNを取得（PianoRollと同じ）
-  const { timeSignature, ppqn } = React.useMemo(() => {
-    if (!currentData?.tracks) return { timeSignature: { numerator: 4, denominator: 4 }, ppqn: 480 }
-    const ppqn = currentData.division || 480
-    for (const track of currentData.tracks) {
-      for (const event of track.events) {
-        if (event.type === "meta" && event.metaType === "time_signature") {
-          return {
-            timeSignature: {
-              numerator: event.data.numerator,
-              denominator: event.data.denominator,
-            },
-            ppqn,
-          }
-        }
-      }
-    }
-    return { timeSignature: { numerator: 4, denominator: 4 }, ppqn }
-  }, [currentData])
-
-  const ticksPerMeasure = React.useMemo(() => {
-    return ppqn * timeSignature.numerator * (4 / timeSignature.denominator)
-  }, [ppqn, timeSignature])
-
-  // 冒頭の休符分のtickオフセットを計算（PianoRollと同じ）
-  const introOffsetTicks = React.useMemo(() => {
-    return -ticksPerMeasure * INTRO_MEASURES
-  }, [ticksPerMeasure])
-
-  // タイムライン幅を計算（イントロ分も含める、PianoRollと同じ）
-  const timelineWidth = React.useMemo(() => {
-    const introWidth = Math.abs(introOffsetTicks) * TICK_WIDTH * zoom
-    return (maxTick * TICK_WIDTH * zoom) + introWidth
-  }, [maxTick, introOffsetTicks, zoom])
-
-  // ベロシティ描画
-  const drawVelocity = (ctx: CanvasRenderingContext2D, width: number, zoom: number) => {
-    const introWidth = Math.abs(introOffsetTicks) * TICK_WIDTH * zoom
-    if (selectedTrackIndex === null || !currentData?.tracks?.[selectedTrackIndex]) return
-
-    const track = currentData.tracks[selectedTrackIndex]
-    const activeNotes = new Map<string, any>()
-
-    for (const event of track.events) {
-      if (event.type === "note_on" && event.velocity > 0) {
-        const key = `${event.channel}-${event.note}`
-        activeNotes.set(key, event)
-      } else if (event.type === "note_off" || (event.type === "note_on" && event.velocity === 0)) {
-        const key = `${event.channel}-${event.note}`
-        const noteOn = activeNotes.get(key)
-
-        if (noteOn) {
-          // イントロオフセットを考慮してX座標を計算（PianoRollと同じ）
-          const x = introWidth + noteOn.tick * TICK_WIDTH * zoom
-          const barWidth = 4 // 統一された幅
-          const barHeight = (noteOn.velocity / 127) * (VIEWER_HEIGHT - 30)
-          const y = VIEWER_HEIGHT - 15 - barHeight
-
-          // ノートと同じ色を取得（PianoRollのgetNoteColor関数と同じロジック）
-          const colors = getNoteColor(noteOn.velocity, noteOn.note, selectedTrackIndex, "velocity")
-
-          // グラデーション
-          const gradient = ctx.createLinearGradient(x, y, x, y + barHeight)
-          gradient.addColorStop(0, colors.light)
-          gradient.addColorStop(1, colors.base)
-
-          ctx.fillStyle = gradient
-          ctx.fillRect(x, y, barWidth, barHeight)
-
-          // 境界線
-          ctx.strokeStyle = "rgba(0, 0, 0, 0.3)"
-          ctx.lineWidth = 0.5
-          ctx.strokeRect(x, y, barWidth, barHeight)
-
-          activeNotes.delete(key)
-        }
-      }
-    }
-
-    // ベースライン
-    ctx.strokeStyle = "#404040"
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(0, VIEWER_HEIGHT - 15)
-    ctx.lineTo(width, VIEWER_HEIGHT - 15)
-    ctx.stroke()
-
-    // 縦軸ラベル
-    ctx.fillStyle = "#808080"
-    ctx.font = "10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-    ctx.textAlign = "left"
-    ctx.fillText("Velocity", 5, 15)
-
-    // 目盛り（0, 64, 127）
-    ctx.fillStyle = "#808080"
-    ctx.font = "9px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-    ctx.textAlign = "right"
-    ctx.fillText("127", width - 5, 25)
-    ctx.fillText("64", width - 5, VIEWER_HEIGHT / 2 + 5)
-    ctx.fillText("0", width - 5, VIEWER_HEIGHT - 20)
-  }
-
-  // テンポ描画
-  const drawTempo = (ctx: CanvasRenderingContext2D, width: number, zoom: number) => {
-    if (!currentData?.tracks?.[0]) return
-
-    const metaTrack = currentData.tracks[0]
-    const events = metaTrack.events || []
-    const tempoEvents = events.filter(
-      (e: any) => e.type === "set_tempo" || e.meta_type === "set_tempo" || e.metaType === "set_tempo"
-    )
-
-    const introWidth = Math.abs(introOffsetTicks) * TICK_WIDTH * zoom
-    for (const event of tempoEvents) {
-      // イントロオフセットを考慮してX座標を計算（PianoRollと同じ）
-      const x = introWidth + event.tick * TICK_WIDTH * zoom
-      const bpm = event.data?.bpm || 120
-
-      // 縦線
-      ctx.strokeStyle = "#3b82f6"
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(x, 30)
-      ctx.lineTo(x, VIEWER_HEIGHT - 10)
-      ctx.stroke()
-
-      // BPMテキスト
-      ctx.fillStyle = "#60a5fa"
-      ctx.font = "600 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-      ctx.textAlign = "center"
-      ctx.fillText(`${Math.round(bpm)}`, x, 25)
-    }
-
-    // 縦軸ラベル
-    ctx.fillStyle = "#808080"
-    ctx.font = "10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-    ctx.textAlign = "left"
-    ctx.fillText("BPM", 5, 15)
-  }
-
-  // 拍子描画
-  const drawTimeSignature = (ctx: CanvasRenderingContext2D, width: number, zoom: number) => {
-    if (!currentData?.tracks?.[0]) return
-
-    const metaTrack = currentData.tracks[0]
-    const events = metaTrack.events || []
-    const timeSignatureEvents = events.filter(
-      (e: any) => e.type === "time_signature" || e.meta_type === "time_signature" || e.metaType === "time_signature"
-    )
-
-    const introWidth = Math.abs(introOffsetTicks) * TICK_WIDTH * zoom
-    for (const event of timeSignatureEvents) {
-      // イントロオフセットを考慮してX座標を計算（PianoRollと同じ）
-      const x = introWidth + event.tick * TICK_WIDTH * zoom
-      const { numerator = 4, denominator = 4 } = event.data || {}
-
-      // 縦線
-      ctx.strokeStyle = "#10b981"
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(x, 30)
-      ctx.lineTo(x, VIEWER_HEIGHT - 10)
-      ctx.stroke()
-
-      // 拍子テキスト
-      ctx.fillStyle = "#34d399"
-      ctx.font = "600 11px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-      ctx.textAlign = "center"
-      ctx.fillText(`${numerator}/${denominator}`, x, 25)
-    }
-
-    // 縦軸ラベル
-    ctx.fillStyle = "#808080"
-    ctx.font = "10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-    ctx.textAlign = "left"
-    ctx.fillText("拍子", 5, 15)
-  }
-
-  // 調号描画
-  const drawKeySignature = (ctx: CanvasRenderingContext2D, width: number, zoom: number) => {
-    if (!currentData?.tracks?.[0]) return
-
-    const metaTrack = currentData.tracks[0]
-    const events = metaTrack.events || []
-    const keySignatureEvents = events.filter(
-      (e: any) => e.type === "key_signature" || e.meta_type === "key_signature" || e.metaType === "key_signature"
-    )
-
-    const introWidth = Math.abs(introOffsetTicks) * TICK_WIDTH * zoom
-    for (const event of keySignatureEvents) {
-      // イントロオフセットを考慮してX座標を計算（PianoRollと同じ）
-      const x = introWidth + event.tick * TICK_WIDTH * zoom
-      const { key = "C", mode = "major" } = event.data || {}
-      const displayText = formatKeySignature(key, mode)
-
-      // 縦線
-      ctx.strokeStyle = "#a855f7"
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(x, 30)
-      ctx.lineTo(x, VIEWER_HEIGHT - 10)
-      ctx.stroke()
-
-      // 背景（視認性向上のため）
-      const textWidth = ctx.measureText(displayText).width
-      ctx.fillStyle = "rgba(168, 85, 247, 0.1)"
-      ctx.fillRect(x - textWidth / 2 - 4, 14, textWidth + 8, 16)
-
-      // 調号テキスト
-      ctx.fillStyle = "#a855f7"
-      ctx.font = "600 12px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-      ctx.textAlign = "center"
-      ctx.textBaseline = "middle"
-      ctx.fillText(displayText, x, 22)
-    }
-
-    // 縦軸ラベル
-    ctx.fillStyle = "#808080"
-    ctx.font = "10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-    ctx.textAlign = "left"
-    ctx.textBaseline = "top"
-    ctx.fillText("調号", 5, 15)
-  }
-
-  // マーカー描画
-  const drawMarker = (ctx: CanvasRenderingContext2D, width: number, zoom: number) => {
-    if (!currentData?.tracks?.[0]) return
-
-    const metaTrack = currentData.tracks[0]
-    const events = metaTrack.events || []
-    const markerEvents = events.filter(
-      (e: any) => e.type === "marker" || e.meta_type === "marker" || e.metaType === "marker"
-    )
-
-    const introWidth = Math.abs(introOffsetTicks) * TICK_WIDTH * zoom
-    for (const event of markerEvents) {
-      // イントロオフセットを考慮してX座標を計算（PianoRollと同じ）
-      const x = introWidth + event.tick * TICK_WIDTH * zoom
-      const text = event.data?.text || event.data?.name || "Marker"
-
-      // 縦線
-      ctx.strokeStyle = "#f97316"
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(x, 30)
-      ctx.lineTo(x, VIEWER_HEIGHT - 10)
-      ctx.stroke()
-
-      // マーカーテキスト
-      ctx.fillStyle = "#fb923c"
-      ctx.font = "600 10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-      ctx.textAlign = "left"
-      const truncatedText = text.length > 10 ? text.substring(0, 10) + "..." : text
-      ctx.fillText(truncatedText, x + 3, 25)
-    }
-
-    // 縦軸ラベル
-    ctx.fillStyle = "#808080"
-    ctx.font = "10px -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
-    ctx.textAlign = "left"
-    ctx.fillText("マーカー", 5, 15)
-  }
 
   // コンテナサイズの監視
   React.useEffect(() => {
@@ -339,85 +154,57 @@ export const ViewerPanel = React.forwardRef<HTMLDivElement, ViewerPanelProps>(
     return () => resizeObserver.disconnect()
   }, [])
 
-  // キャンバス描画
+  // キャンバス描画（可視範囲だけを描き、スクロールに追従させる）
   React.useEffect(() => {
-    if (!canvasRef.current || !currentData) return
+    const canvas = canvasRef.current
+    if (!canvas || !currentData || viewportWidth <= 0) return
 
-    let rafId: number | null = null
+    const ctx = canvas.getContext("2d")
+    if (!ctx) return
 
-    const draw = () => {
-      const canvas = canvasRef.current
-      const ctx = canvas?.getContext("2d")
-      if (!canvas || !ctx) return
-
-      const canvasWidth = Math.max(timelineWidth, dimensions.width - pianoKeyWidth)
-
-      const dpr = window.devicePixelRatio || 1
-      canvas.width = canvasWidth * dpr
-      canvas.height = VIEWER_HEIGHT * dpr
-      ctx.scale(dpr, dpr)
-
-      ctx.fillStyle = "#1a1a1a"
-      ctx.fillRect(0, 0, canvasWidth, VIEWER_HEIGHT)
-
-      drawGrid(
-        ctx,
-        canvasWidth,
-        VIEWER_HEIGHT,
-        zoom,
-        ticksPerMeasure,
-        ppqn,
-        quantizeValue,
-        quantizeTriplet,
-        gridVisible,
-        introOffsetTicks
-      )
-
-      switch (activeTab) {
-        case "velocity":
-          drawVelocity(ctx, canvasWidth, zoom)
-          break
-        case "tempo":
-          drawTempo(ctx, canvasWidth, zoom)
-          break
-        case "time_signature":
-          drawTimeSignature(ctx, canvasWidth, zoom)
-          break
-        case "key_signature":
-          drawKeySignature(ctx, canvasWidth, zoom)
-          break
-        case "marker":
-          drawMarker(ctx, canvasWidth, zoom)
-          break
-      }
+    const dpr = window.devicePixelRatio || 1
+    const targetWidth = Math.round(viewportWidth * dpr)
+    const targetHeight = Math.round(VIEWER_HEIGHT * dpr)
+    if (canvas.width !== targetWidth || canvas.height !== targetHeight) {
+      canvas.width = targetWidth
+      canvas.height = targetHeight
     }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    canvas.style.transform = `translate3d(${viewStart}px, 0, 0)`
 
-    rafId = requestAnimationFrame(draw)
+    ctx.fillStyle = "#1a1a1a"
+    ctx.fillRect(0, 0, viewportWidth, VIEWER_HEIGHT)
 
-    return () => {
-      if (rafId !== null) cancelAnimationFrame(rafId)
+    drawTimelineGrid(ctx, {
+      geometry,
+      viewStartX: viewStart,
+      width: viewportWidth,
+      height: VIEWER_HEIGHT,
+      quantizeValue,
+      quantizeTriplet,
+      gridVisible,
+    })
+
+    if (activeTab === "velocity") {
+      drawVelocityLane(ctx, notes, selectedTrack?.index ?? 0, geometry, viewStart, viewportWidth)
+    } else {
+      const metaTrackEvents = currentData.tracks?.[0]?.events ?? []
+      drawMetaLane(ctx, META_LANES[activeTab], metaTrackEvents, geometry, viewStart, viewportWidth)
     }
   }, [
     activeTab,
-    canvasRef,
     currentData,
-    dimensions.width,
-    drawKeySignature,
-    drawMarker,
-    drawTempo,
-    drawTimeSignature,
-    drawVelocity,
-    gridVisible,
-    introOffsetTicks,
-    pianoKeyWidth,
-    ppqn,
-    quantizeTriplet,
+    selectedTrack,
+    notes,
+    geometry,
+    viewStart,
+    viewportWidth,
     quantizeValue,
-    selectedTrackIndex,
-    ticksPerMeasure,
-    timelineWidth,
-    zoom,
+    quantizeTriplet,
+    gridVisible,
   ])
+
+  const timelineWidth = Math.max(geometry.timelineWidth, viewportWidth)
 
   return (
     <div className={cn("flex flex-col bg-[#1a1a1a] border-t", className)}>
@@ -433,7 +220,7 @@ export const ViewerPanel = React.forwardRef<HTMLDivElement, ViewerPanelProps>(
               className={cn(
                 "flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-all",
                 isActive
-                  ? "bg-[#3a3a3a] text-white shadow-sm"
+                  ? "bg-[#3a3a3a] text-white shadow-xs"
                   : "text-gray-400 hover:text-gray-200 hover:bg-[#2a2a2a]"
               )}
               title={tab.label}
@@ -454,23 +241,20 @@ export const ViewerPanel = React.forwardRef<HTMLDivElement, ViewerPanelProps>(
       >
         {/* 左側スペース（ピアノキー幅分）- sticky固定 */}
         <div
-          className="sticky left-0 z-10 flex-shrink-0 bg-[#2a2a2a] border-r border-[#404040]"
-          style={{ 
+          className="sticky left-0 z-10 shrink-0 bg-[#2a2a2a] border-r border-[#404040]"
+          style={{
             width: pianoKeyWidth,
             height: VIEWER_HEIGHT,
-            float: 'left'
+            float: "left",
           }}
         />
 
-        {/* キャンバス */}
-        <div style={{ marginLeft: pianoKeyWidth }}>
+        {/* タイムライン（スクロール幅を決めるスペーサー） */}
+        <div className="relative" style={{ marginLeft: pianoKeyWidth, width: timelineWidth, height: VIEWER_HEIGHT }}>
           <canvas
             ref={canvasRef}
-            className="block"
-            style={{
-              width: Math.max(timelineWidth, dimensions.width - pianoKeyWidth),
-              height: VIEWER_HEIGHT,
-            }}
+            className="block absolute left-0 top-0"
+            style={{ width: viewportWidth, height: VIEWER_HEIGHT, willChange: "transform" }}
           />
         </div>
 
@@ -482,182 +266,100 @@ export const ViewerPanel = React.forwardRef<HTMLDivElement, ViewerPanelProps>(
       </div>
     </div>
   )
-  }
-)
+})
 
-// グリッド描画（PianoRollと同じロジック）
-function getQuantizeTicksFromValue(
-  value: string,
-  ppqn: number,
-  isTriplet: boolean
-): number {
-  const denominator = parseInt(value.split("/")[1])
-  const baseTicks = (ppqn * 4) / denominator
-  return isTriplet ? (baseTicks * 2) / 3 : baseTicks
+function drawAxisLabel(ctx: CanvasRenderingContext2D, label: string) {
+  ctx.fillStyle = "#808080"
+  ctx.font = `10px ${LABEL_FONT}`
+  ctx.textAlign = "left"
+  ctx.textBaseline = "alphabetic"
+  ctx.fillText(label, 5, 15)
 }
 
-function drawGrid(
+function drawVelocityLane(
   ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  zoom: number,
-  ticksPerMeasure: number,
-  ppqn: number,
-  quantizeValue: string,
-  quantizeTriplet: boolean,
-  gridVisible: boolean,
-  introOffsetTicks: number
-) {
-  // イントロオフセットをピクセルに変換
-  const introWidth = Math.abs(introOffsetTicks) * TICK_WIDTH * zoom
-
-  if (!gridVisible) {
-    const measureWidth = ticksPerMeasure * TICK_WIDTH * zoom
-    // イントロ期間の小節線も含める
-    for (let measureIndex = -INTRO_MEASURES; measureIndex * measureWidth < width; measureIndex++) {
-      const x = introWidth + measureIndex * measureWidth
-      if (x >= 0 && x <= width) {
-        ctx.strokeStyle = "#555555"
-        ctx.lineWidth = 2
-        ctx.beginPath()
-        ctx.moveTo(x, 0)
-        ctx.lineTo(x, height)
-        ctx.stroke()
-      }
-    }
-    return
-  }
-
-  const quantizeTicks = getQuantizeTicksFromValue(quantizeValue, ppqn, quantizeTriplet)
-  const gridWidth = quantizeTicks * TICK_WIDTH * zoom
-  const measureWidth = ticksPerMeasure * TICK_WIDTH * zoom
-
-  // 小節線（イントロ期間も含める）
-  for (let measureIndex = -INTRO_MEASURES; measureIndex * measureWidth < width; measureIndex++) {
-    const x = introWidth + measureIndex * measureWidth
-    if (x >= 0 && x <= width) {
-      ctx.strokeStyle = "#555555"
-      ctx.lineWidth = 2
-      ctx.beginPath()
-      ctx.moveTo(x, 0)
-      ctx.lineTo(x, height)
-      ctx.stroke()
-    }
-  }
-
-  // 拍線（イントロ期間も含める）
-  const beatWidth = ppqn * TICK_WIDTH * zoom
-  const startTick = introOffsetTicks
-  const endTick = (width - introWidth) / (TICK_WIDTH * zoom)
-  for (let tick = Math.floor(startTick / ppqn) * ppqn; tick <= endTick; tick += ppqn) {
-    const x = introWidth + tick * TICK_WIDTH * zoom
-    if (x >= 0 && x <= width) {
-      const isMeasureLine = Math.abs((tick - introOffsetTicks) % ticksPerMeasure) < 1
-      if (!isMeasureLine) {
-        ctx.strokeStyle = "#3a3a3a"
-        ctx.lineWidth = 1
-        ctx.beginPath()
-        ctx.moveTo(x, 0)
-        ctx.lineTo(x, height)
-        ctx.stroke()
-      }
-    }
-  }
-
-  // クオンタイズグリッド線（イントロ期間も含める）
-  for (let tick = Math.floor(startTick / quantizeTicks) * quantizeTicks; tick <= endTick; tick += quantizeTicks) {
-    const x = introWidth + tick * TICK_WIDTH * zoom
-    if (x >= 0 && x <= width) {
-      const isMeasureLine = Math.abs((tick - introOffsetTicks) % ticksPerMeasure) < 1
-      const isBeatLine = Math.abs((tick - introOffsetTicks) % ppqn) < 1
-
-      if (!isMeasureLine && !isBeatLine) {
-        ctx.strokeStyle = quantizeTriplet ? "#2d3540" : "#2d2d2d"
-        ctx.lineWidth = 0.5
-        ctx.beginPath()
-        ctx.moveTo(x, 0)
-        ctx.lineTo(x, height)
-        ctx.stroke()
-      }
-    }
-  }
-}
-
-// ノート色計算（PianoRollと同じ）
-function getNoteColor(
-  velocity: number,
-  note: number,
+  notes: NoteEvent[],
   trackIndex: number,
-  mode: "velocity" | "track" | "pitch"
-): { base: string; light: string } {
-  if (mode === "velocity") {
-    const normalized = velocity / 127
-    let hue: number
-    let saturation: number
-    let lightness: number
+  geometry: TimelineGeometry,
+  viewStartX: number,
+  viewWidth: number
+) {
+  const barWidth = 4
+  const baselineY = VIEWER_HEIGHT - 15
 
-    if (normalized < 0.125) {
-      hue = 270
-      saturation = 75
-      lightness = 40 + normalized * 80
-    } else if (normalized < 0.25) {
-      const t = (normalized - 0.125) / 0.125
-      hue = 270 - t * 30
-      saturation = 75 + t * 10
-      lightness = 50
-    } else if (normalized < 0.375) {
-      const t = (normalized - 0.25) / 0.125
-      hue = 240 - t * 60
-      saturation = 85
-      lightness = 50 + t * 5
-    } else if (normalized < 0.5) {
-      const t = (normalized - 0.375) / 0.125
-      hue = 180 - t * 40
-      saturation = 85 - t * 10
-      lightness = 55
-    } else if (normalized < 0.625) {
-      const t = (normalized - 0.5) / 0.125
-      hue = 140 - t * 50
-      saturation = 75 + t * 10
-      lightness = 55 - t * 5
-    } else if (normalized < 0.75) {
-      const t = (normalized - 0.625) / 0.125
-      hue = 90 - t * 30
-      saturation = 85 + t * 10
-      lightness = 50 + t * 5
-    } else if (normalized < 0.875) {
-      const t = (normalized - 0.75) / 0.125
-      hue = 60 - t * 30
-      saturation = 95
-      lightness = 55 - t * 5
-    } else {
-      const t = (normalized - 0.875) / 0.125
-      hue = 30 - t * 30
-      saturation = 95 + t * 5
-      lightness = 50 - t * 5
-    }
+  for (const note of notes) {
+    const x = geometry.tickToX(note.startTick) - viewStartX
+    if (x + barWidth < 0 || x > viewWidth) continue
 
-    return {
-      base: `hsl(${hue}, ${saturation}%, ${lightness}%)`,
-      light: `hsl(${hue}, ${saturation}%, ${lightness + 10}%)`,
-    }
-  } else if (mode === "track") {
-    const hue = (trackIndex * 137.5) % 360
-    const saturation = 75
-    const lightness = 50
-    return {
-      base: `hsl(${hue}, ${saturation}%, ${lightness}%)`,
-      light: `hsl(${hue}, ${saturation}%, ${lightness + 15}%)`,
-    }
-  } else {
-    const noteInOctave = note % 12
-    const hue = (noteInOctave / 12) * 360
-    const saturation = 80
-    const lightness = 50
-    return {
-      base: `hsl(${hue}, ${saturation}%, ${lightness}%)`,
-      light: `hsl(${hue}, ${saturation}%, ${lightness + 15}%)`,
-    }
+    const barHeight = (note.velocity / 127) * (VIEWER_HEIGHT - 30)
+    const y = baselineY - barHeight
+    const colors = getNoteColor(note.velocity, note.note, trackIndex, "velocity")
+
+    const gradient = ctx.createLinearGradient(x, y, x, y + barHeight)
+    gradient.addColorStop(0, colors.light)
+    gradient.addColorStop(1, colors.base)
+    ctx.fillStyle = gradient
+    ctx.fillRect(x, y, barWidth, barHeight)
+
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.3)"
+    ctx.lineWidth = 0.5
+    ctx.strokeRect(x, y, barWidth, barHeight)
   }
+
+  // ベースライン
+  ctx.strokeStyle = "#404040"
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  ctx.moveTo(0, baselineY)
+  ctx.lineTo(viewWidth, baselineY)
+  ctx.stroke()
+
+  drawAxisLabel(ctx, "Velocity")
+
+  // 目盛り（0, 64, 127）
+  ctx.fillStyle = "#808080"
+  ctx.font = `9px ${LABEL_FONT}`
+  ctx.textAlign = "right"
+  ctx.fillText("127", viewWidth - 5, 25)
+  ctx.fillText("64", viewWidth - 5, VIEWER_HEIGHT / 2 + 5)
+  ctx.fillText("0", viewWidth - 5, VIEWER_HEIGHT - 20)
 }
 
+function drawMetaLane(
+  ctx: CanvasRenderingContext2D,
+  lane: MetaLane,
+  events: MIDIEvent[],
+  geometry: TimelineGeometry,
+  viewStartX: number,
+  viewWidth: number
+) {
+  for (const event of events) {
+    if (!isMetaEvent(event, lane.metaType)) continue
+
+    const x = geometry.tickToX(event.tick) - viewStartX
+    if (x < -100 || x > viewWidth + 100) continue
+
+    ctx.strokeStyle = lane.stroke
+    ctx.lineWidth = 2
+    ctx.beginPath()
+    ctx.moveTo(x, 30)
+    ctx.lineTo(x, VIEWER_HEIGHT - 10)
+    ctx.stroke()
+
+    const label = lane.format(event)
+    ctx.font = lane.font
+    ctx.textAlign = lane.align
+    ctx.textBaseline = "alphabetic"
+
+    if (lane.withBackground) {
+      const textWidth = ctx.measureText(label).width
+      ctx.fillStyle = "rgba(168, 85, 247, 0.1)"
+      ctx.fillRect(x - textWidth / 2 - 4, 14, textWidth + 8, 16)
+    }
+
+    ctx.fillStyle = lane.textFill
+    ctx.fillText(label, lane.align === "left" ? x + 3 : x, 25)
+  }
+
+  drawAxisLabel(ctx, lane.axisLabel)
+}

@@ -14,17 +14,15 @@ test.describe('MIDI Player Basic Flow', () => {
   test('should show dark mode toggle', async ({ page }) => {
     await page.goto('/')
     
-    // ダークモードトグルボタンの存在確認
-    const themeToggle = page.getByRole('button', { name: /ライトモードに切り替え|ダークモードに切り替え/ })
+    // テーマ切り替えはドロップダウン（ライト / ダーク / システム）
+    const themeToggle = page.getByRole('button', { name: 'テーマ切り替え' })
     await expect(themeToggle).toBeVisible()
-    
-    // トグルをクリック
+
     await themeToggle.click()
-    
+    await page.getByRole('menuitem', { name: 'ダーク' }).click()
+
     // ダークモードクラスの確認
-    const html = page.locator('html')
-    const hasClass = await html.evaluate((el) => el.classList.contains('dark'))
-    expect(hasClass).toBeTruthy()
+    await expect(page.locator('html')).toHaveClass(/dark/)
   })
 
   test('should handle file upload error gracefully', async ({ page }) => {

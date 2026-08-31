@@ -1,14 +1,5 @@
 import { NormalizationOptions, DEFAULT_NORMALIZATION_OPTIONS } from "@/types/midi"
 
-export interface MIDISession {
-  id: string
-  filename: string
-  originalData: any
-  normalizedData: any | null
-  normalizationReport: any | null
-  validationReport: any | null
-}
-
 export type NoteColorMode = "velocity" | "track" | "pitch"
 
 export type ViewerMode = "piano-roll" | "seemusic"
@@ -38,6 +29,4 @@ export const createPlaybackDefaults = (): PlaybackState => ({
   activeNotes: new Set(),
 })
 
-export const createNormalizationOptions = () => ({ ...DEFAULT_NORMALIZATION_OPTIONS })
-
-
+export const createNormalizationOptions = (): NormalizationOptions => ({ ...DEFAULT_NORMALIZATION_OPTIONS })

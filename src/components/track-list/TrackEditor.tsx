@@ -6,31 +6,34 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useMIDIStore } from "@/lib/store"
-import { Card } from "@/components/ui/card"
 import { Separator } from "@/components/ui/separator"
 import { TrackDeleteDialog } from "./TrackDeleteDialog"
 import { useToast } from "@/hooks/use-toast"
+import { isMetaEvent } from "@/lib/midi-events"
+import type { MIDIEvent } from "@/types/midi"
 
 interface TrackEditorProps {
   trackIndex: number
 }
 
 export function TrackEditor({ trackIndex }: TrackEditorProps) {
-  const { currentData, setCurrentData, deleteTrack } = useMIDIStore()
+  const currentData = useMIDIStore((state) => state.currentData)
+  const setCurrentData = useMIDIStore((state) => state.setCurrentData)
+  const deleteTrack = useMIDIStore((state) => state.deleteTrack)
   const { toast } = useToast()
   const [isEditing, setIsEditing] = React.useState(false)
   const [tempName, setTempName] = React.useState("")
   const [deleteDialogOpen, setDeleteDialogOpen] = React.useState(false)
 
-  const track = currentData?.tracks?.find((t: any) => t.index === trackIndex)
-
-  React.useEffect(() => {
-    if (track?.name) {
-      setTempName(track.name)
-    }
-  }, [track])
+  const track = currentData?.tracks?.find((t) => t.index === trackIndex)
 
   if (!track) return null
+
+  // 編集開始時に現在の名前を入力欄へ入れる（effect で同期すると編集中に上書きされる）
+  const startEditing = () => {
+    setTempName(track.name || "")
+    setIsEditing(true)
+  }
 
   const handleSave = () => {
     if (!currentData) {
@@ -43,9 +46,7 @@ export function TrackEditor({ trackIndex }: TrackEditorProps) {
     }
 
     try {
-      const newTracks = [...currentData.tracks]
-      const trackArrayIndex = newTracks.findIndex((t: any) => t.index === trackIndex)
-      
+      const trackArrayIndex = currentData.tracks.findIndex((t) => t.index === trackIndex)
       if (trackArrayIndex === -1) {
         toast({
           title: "エラー",
@@ -55,36 +56,30 @@ export function TrackEditor({ trackIndex }: TrackEditorProps) {
         return
       }
 
-      // トラック名を更新
-      newTracks[trackArrayIndex] = {
-        ...newTracks[trackArrayIndex],
-        name: tempName,
-      }
-
-      // track_nameメタイベントも更新
-      const trackNameEventIndex = newTracks[trackArrayIndex].events.findIndex(
-        (e: any) => e.type === "track_name" || e.meta_type === "track_name"
-      )
-
-      const newTrackNameEvent = {
+      const target = currentData.tracks[trackArrayIndex]
+      const newTrackNameEvent: MIDIEvent = {
         tick: 0,
         delta_time: 0,
         type: "track_name",
         meta_type: "track_name",
-        data: {
-          name: tempName,
-        },
+        data: { name: tempName },
       }
 
+      // 元の events 配列は共有されている可能性があるので必ずコピーしてから書き換える
+      const events = [...target.events]
+      const trackNameEventIndex = events.findIndex((e) => isMetaEvent(e, "track_name"))
       if (trackNameEventIndex >= 0) {
-        newTracks[trackArrayIndex].events[trackNameEventIndex] = newTrackNameEvent
+        events[trackNameEventIndex] = newTrackNameEvent
       } else {
-        newTracks[trackArrayIndex].events.unshift(newTrackNameEvent)
+        events.unshift(newTrackNameEvent)
       }
+
+      const newTracks = [...currentData.tracks]
+      newTracks[trackArrayIndex] = { ...target, name: tempName, events }
 
       setCurrentData({ ...currentData, tracks: newTracks })
       setIsEditing(false)
-      
+
       toast({
         title: "保存しました",
         description: "トラック名を更新しました",
@@ -125,7 +120,7 @@ export function TrackEditor({ trackIndex }: TrackEditorProps) {
             <div className="flex-1 px-3 py-2 bg-secondary rounded-md">
               {track.name || `Track ${trackIndex}`}
             </div>
-            <Button variant="outline" size="sm" onClick={() => setIsEditing(true)}>
+            <Button variant="outline" size="sm" onClick={startEditing}>
               <Edit2 className="h-4 w-4" />
             </Button>
           </div>
@@ -165,7 +160,7 @@ export function TrackEditor({ trackIndex }: TrackEditorProps) {
         <div className="text-2xl font-bold text-primary">{track.events?.length || 0}</div>
       </div>
 
-      {track.program_number !== undefined && (
+      {track.program_number !== undefined && track.program_number !== null && (
         <>
           <Separator />
           <div className="space-y-2">

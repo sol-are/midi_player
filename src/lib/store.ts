@@ -10,7 +10,7 @@ import { createSessionSlice, type SessionSlice } from "@/lib/store/slices/sessio
 import { createSystemSlice, type SystemSlice } from "@/lib/store/slices/systemSlice"
 import { createUISlice, type UISlice } from "@/lib/store/slices/uiSlice"
 
-export type { MIDISession, NoteColorMode, PlaybackState, QuantizeValue, ViewerMode } from "@/lib/store/types"
+export type { NoteColorMode, PlaybackState, QuantizeValue, ViewerMode } from "@/lib/store/types"
 
 export type MIDIState = SessionSlice & UISlice & PlaybackSlice & SystemSlice
 
@@ -25,4 +25,3 @@ export const useMIDIStore = create<MIDIState>()(
     { name: "midi-store" },
   ),
 )
-
